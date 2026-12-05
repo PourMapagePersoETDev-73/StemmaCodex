@@ -1,0 +1,37 @@
+name: Build et vérification TypeScript
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-check:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v4
+
+      - name: Installer Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Installer les dépendances
+        run: npm install
+
+      - name: Vérifier les types TypeScript
+        run: npm run lint
+
+      - name: Compiler l'application
+        run: npm run build
+
+      - name: Archiver le build
+        uses: actions/upload-artifact@v4
+        with:
+          name: stemmacodex-dist
+          path: dist/
+          retention-days: 7
