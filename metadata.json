@@ -1,0 +1,6 @@
+{
+  "name": "StemmaCodex — Numérisation & Généalogie Historique",
+  "description": "Atelier numérique de recomposition d'ouvrages historiques par vision IA, recherche prosopographique et édition interactive d'arbres généalogiques (stemmata).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
