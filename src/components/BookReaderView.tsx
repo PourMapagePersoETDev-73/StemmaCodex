@@ -19,6 +19,7 @@ import {
 import type { BookPage, BookProject, ContentBlock, Footnote } from '../types/book';
 import { InlineStemmaPreview } from './InlineStemmaPreview';
 import { RichBookText } from './RichBookText';
+import { resolveAssetUrl } from '../utils/assetUrl';
 
 interface BookReaderViewProps {
   book: BookProject;
@@ -385,7 +386,7 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
                 </div>
               ) : (
                 <img
-                  src={currentImage.url}
+                  src={resolveAssetUrl(currentImage.url)}
                   alt={`Page numérisée — Folio ${activePage.folio} (${activePage.runningHeader})`}
                   referrerPolicy="no-referrer"
                   onError={() => setImageFailed(true)}

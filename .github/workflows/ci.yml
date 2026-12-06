@@ -1,16 +1,22 @@
-name: Build et vérification TypeScript
+name: Build et déploiement GitHub Pages
 
 on:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
-jobs:
-  build-and-check:
-    runs-on: ubuntu-latest
+permissions:
+  contents: read
+  pages: write
+  id-token: write
 
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
     steps:
       - name: Récupérer le dépôt
         uses: actions/checkout@v4
@@ -26,12 +32,26 @@ jobs:
       - name: Vérifier les types TypeScript
         run: npm run lint
 
-      - name: Compiler l'application
+      - name: Compiler pour GitHub Pages
+        env:
+          VITE_BASE_PATH: /${{ github.event.repository.name }}/
         run: npm run build
 
-      - name: Archiver le build
-        uses: actions/upload-artifact@v4
+      - name: Configurer GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Préparer l'artefact Pages
+        uses: actions/upload-pages-artifact@v3
         with:
-          name: stemmacodex-dist
-          path: dist/
-          retention-days: 7
+          path: dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Déployer sur GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
