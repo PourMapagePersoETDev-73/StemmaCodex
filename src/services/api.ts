@@ -1,4 +1,3 @@
-import { INITIAL_BOOK_PROJECT } from '../../server/seedBook';
 import type {
   BookPage,
   BookProject,
@@ -8,54 +7,17 @@ import type {
   PersonNode,
   RecomposedTree,
 } from '../types/book';
+import {
+  loadStaticBook,
+  resetStaticBook,
+  runBrowserOcrAndStructure,
+  saveStaticBook,
+} from './staticBrowserEngine';
 
-const LOCAL_STORAGE_KEY = 'stemmacodex_book_v1';
 let backendMode: 'unknown' | 'server' | 'static' = 'unknown';
 
-function parseFolioKey(folio: string): number {
-  const match = /(\d+)/.exec(folio);
-  return match ? Number(match[1]) : Number.MAX_SAFE_INTEGER;
-}
-
-function sortPages(pages: BookPage[]): BookPage[] {
-  return [...pages].sort((a, b) => {
-    const ka = parseFolioKey(a.folio);
-    const kb = parseFolioKey(b.folio);
-    if (ka !== kb) return ka - kb;
-    return a.folio.localeCompare(b.folio, 'fr', { numeric: true });
-  });
-}
-
-function loadLocalBook(): BookProject {
-  try {
-    const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as BookProject;
-      return {
-        ...parsed,
-        pages: sortPages(parsed.pages ?? []),
-        persons: parsed.persons ?? [],
-        edges: parsed.edges ?? [],
-        recomposedTrees: parsed.recomposedTrees ?? [],
-      };
-    }
-  } catch {
-    // ignore storage errors
-  }
-  const initial = structuredClone(INITIAL_BOOK_PROJECT);
-  initial.pages = sortPages(initial.pages);
-  saveLocalBook(initial);
-  return initial;
-}
-
-function saveLocalBook(book: BookProject): BookProject {
-  book.pages = sortPages(book.pages);
-  try {
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(book));
-  } catch {
-    // ignore quota errors
-  }
-  return book;
+export function isStaticMode(): boolean {
+  return backendMode === 'static';
 }
 
 function uid(prefix: string): string {
@@ -76,7 +38,7 @@ async function handleResponse<T>(res: Response): Promise<T> {
 
 export async function fetchBook(): Promise<BookProject> {
   if (backendMode === 'static') {
-    return loadLocalBook();
+    return loadStaticBook();
   }
   try {
     const res = await fetch('/api/book');
@@ -85,7 +47,7 @@ export async function fetchBook(): Promise<BookProject> {
     return data;
   } catch {
     backendMode = 'static';
-    return loadLocalBook();
+    return loadStaticBook();
   }
 }
 
@@ -95,11 +57,11 @@ export async function updateBookMeta(payload: {
   authorOrSubject?: string;
 }): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     if (payload.title?.trim()) book.title = payload.title.trim();
     if (payload.subtitle !== undefined) book.subtitle = payload.subtitle.trim();
     if (payload.authorOrSubject !== undefined) book.authorOrSubject = payload.authorOrSubject.trim();
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch('/api/book/meta', {
     method: 'PATCH',
@@ -111,8 +73,7 @@ export async function updateBookMeta(payload: {
 
 export async function resetBookProject(): Promise<BookProject> {
   if (backendMode === 'static') {
-    const initial = structuredClone(INITIAL_BOOK_PROJECT);
-    return saveLocalBook(initial);
+    return resetStaticBook();
   }
   const res = await fetch('/api/book/reset', { method: 'POST' });
   return handleResponse<BookProject>(res);
@@ -126,7 +87,7 @@ export async function uploadPageScan(payload: {
   runAi?: boolean;
 }): Promise<{ book: BookProject; page: BookPage }> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const savedImages: PageImage[] = payload.imagesDataUrls.map((url, idx) => ({
       id: uid('img'),
       url,
@@ -154,9 +115,7 @@ export async function uploadPageScan(payload: {
         blocks: [
           {
             type: 'paragraph',
-            text: payload.runAi
-              ? 'Page importée en mode statique (GitHub Pages). Éditez le texte ci-dessous ou exécutez le serveur Node.js pour activer la transcription automatique par IA.'
-              : 'Page importée. Saisissez le texte et les notes manuellement avec « Éditer / Folio ».',
+            text: 'Page importée. Saisissez le texte manuellement ou lancez la transcription.',
           },
         ],
         footnotes: [],
@@ -166,8 +125,23 @@ export async function uploadPageScan(payload: {
       };
       book.pages.push(page);
     }
-    saveLocalBook(book);
-    return { book, page };
+
+    if (payload.runAi) {
+      const extracted = await runBrowserOcrAndStructure(
+        page.images.map((i) => i.url),
+        payload.folio?.trim() || page.folio
+      );
+      page.folio = payload.folio?.trim() || extracted.folio || page.folio;
+      page.runningHeader = payload.runningHeader?.trim() || extracted.runningHeader || page.runningHeader;
+      page.chapter = extracted.chapter || page.chapter;
+      page.blocks = extracted.blocks;
+      page.footnotes = extracted.footnotes;
+      page.mentionedNames = Array.from(new Set([...page.mentionedNames, ...extracted.mentionedNames]));
+      page.status = 'ai_extracted';
+    }
+
+    const saved = await saveStaticBook(book);
+    return { book: saved, page };
   }
 
   const res = await fetch('/api/pages/upload', {
@@ -183,7 +157,7 @@ export async function addImagesToPage(
   imagesDataUrls: string[]
 ): Promise<{ book: BookProject; page: BookPage }> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const page = book.pages.find((p) => p.id === pageId);
     if (!page) throw new Error('Page introuvable.');
     const startIdx = page.images.length;
@@ -194,8 +168,8 @@ export async function addImagesToPage(
         label: `Cliché ${startIdx + idx + 1}`,
       }))
     );
-    saveLocalBook(book);
-    return { book, page };
+    const saved = await saveStaticBook(book);
+    return { book: saved, page };
   }
 
   const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}/images`, {
@@ -211,15 +185,15 @@ export async function deletePageImage(
   imageId: string
 ): Promise<{ book: BookProject; page: BookPage }> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const page = book.pages.find((p) => p.id === pageId);
     if (!page) throw new Error('Page introuvable.');
     if (page.images.length <= 1) {
       throw new Error('Une page doit conserver au moins une image source.');
     }
     page.images = page.images.filter((img) => img.id !== imageId);
-    saveLocalBook(book);
-    return { book, page };
+    const saved = await saveStaticBook(book);
+    return { book: saved, page };
   }
 
   const res = await fetch(
@@ -234,10 +208,32 @@ export async function analyzePageWithAi(
   replaceStemma = false
 ): Promise<{ book: BookProject; page: BookPage }> {
   if (backendMode === 'static') {
-    throw new Error(
-      "L'analyse automatique par vision IA nécessite le serveur Node.js (npm run dev). Sur GitHub Pages, vous pouvez utiliser « Éditer / Folio » et l'atelier d'arbres directement dans le navigateur."
+    const book = await loadStaticBook();
+    const page = book.pages.find((p) => p.id === pageId);
+    if (!page) throw new Error('Page introuvable.');
+
+    const extracted = await runBrowserOcrAndStructure(
+      page.images.map((i) => i.url),
+      page.folio
     );
+
+    const existingStemmata = page.blocks.filter((b) => b.type === 'stemma');
+    page.blocks = [...extracted.blocks, ...existingStemmata];
+    if (extracted.footnotes.length > 0) {
+      page.footnotes = extracted.footnotes;
+    }
+    page.mentionedNames = Array.from(
+      new Set([...(page.mentionedNames ?? []), ...extracted.mentionedNames])
+    );
+    if (extracted.runningHeader && page.runningHeader === 'Nouvelle page') {
+      page.runningHeader = extracted.runningHeader;
+    }
+    page.status = 'ai_extracted';
+
+    const saved = await saveStaticBook(book);
+    return { book: saved, page };
   }
+
   const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}/analyze`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -253,11 +249,11 @@ export async function updatePage(
   >
 ): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const page = book.pages.find((p) => p.id === pageId);
     if (!page) throw new Error('Page introuvable.');
     Object.assign(page, payload);
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}`, {
     method: 'PATCH',
@@ -269,7 +265,7 @@ export async function updatePage(
 
 export async function deletePage(pageId: string): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     book.pages = book.pages.filter((p) => p.id !== pageId);
     const orphanIds = new Set(
       book.persons
@@ -282,7 +278,7 @@ export async function deletePage(pageId: string): Promise<BookProject> {
     book.edges = book.edges.filter(
       (e) => e.pageId !== pageId && !orphanIds.has(e.sourceId) && !orphanIds.has(e.targetId)
     );
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}`, {
     method: 'DELETE',
@@ -294,11 +290,11 @@ export async function createPerson(
   payload: Omit<PersonNode, 'id'>
 ): Promise<{ book: BookProject; person: PersonNode }> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const person: PersonNode = { ...payload, id: uid('p') };
     book.persons.push(person);
-    saveLocalBook(book);
-    return { book, person };
+    const saved = await saveStaticBook(book);
+    return { book: saved, person };
   }
   const res = await fetch('/api/persons', {
     method: 'POST',
@@ -313,12 +309,12 @@ export async function updatePerson(
   payload: Partial<Omit<PersonNode, 'id'>>
 ): Promise<{ book: BookProject; person: PersonNode }> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const person = book.persons.find((p) => p.id === personId);
     if (!person) throw new Error('Personnage introuvable.');
     Object.assign(person, payload);
-    saveLocalBook(book);
-    return { book, person };
+    const saved = await saveStaticBook(book);
+    return { book: saved, person };
   }
   const res = await fetch(`/api/persons/${encodeURIComponent(personId)}`, {
     method: 'PATCH',
@@ -332,7 +328,7 @@ export async function batchUpdatePersonPositions(
   positions: Array<{ id: string; x: number; y: number }>
 ): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const map = new Map(positions.map((pos) => [pos.id, pos]));
     for (const p of book.persons) {
       const pos = map.get(p.id);
@@ -341,7 +337,7 @@ export async function batchUpdatePersonPositions(
         p.y = Math.round(pos.y);
       }
     }
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch('/api/persons/positions', {
     method: 'POST',
@@ -353,7 +349,7 @@ export async function batchUpdatePersonPositions(
 
 export async function mergePersons(keepId: string, mergeId: string): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const keep = book.persons.find((p) => p.id === keepId);
     const target = book.persons.find((p) => p.id === mergeId);
     if (!keep || !target) throw new Error('Personnage introuvable.');
@@ -378,7 +374,7 @@ export async function mergePersons(keepId: string, mergeId: string): Promise<Boo
     }
     book.edges = nextEdges;
     book.persons = book.persons.filter((p) => p.id !== mergeId);
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch('/api/persons/merge', {
     method: 'POST',
@@ -390,10 +386,10 @@ export async function mergePersons(keepId: string, mergeId: string): Promise<Boo
 
 export async function deletePerson(personId: string): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     book.persons = book.persons.filter((p) => p.id !== personId);
     book.edges = book.edges.filter((e) => e.sourceId !== personId && e.targetId !== personId);
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch(`/api/persons/${encodeURIComponent(personId)}`, {
     method: 'DELETE',
@@ -409,11 +405,11 @@ export async function createEdge(payload: {
   pageId?: string;
 }): Promise<{ book: BookProject; edge: GenealogyEdge }> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const edge: GenealogyEdge = { ...payload, id: uid('e') };
     book.edges.push(edge);
-    saveLocalBook(book);
-    return { book, edge };
+    const saved = await saveStaticBook(book);
+    return { book: saved, edge };
   }
   const res = await fetch('/api/edges', {
     method: 'POST',
@@ -428,7 +424,7 @@ export async function updateEdge(
   payload: { type?: EdgeType; label?: string; swap?: boolean }
 ): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const edge = book.edges.find((e) => e.id === edgeId);
     if (!edge) throw new Error('Lien introuvable.');
     if (payload.type) edge.type = payload.type;
@@ -438,7 +434,7 @@ export async function updateEdge(
       edge.sourceId = edge.targetId;
       edge.targetId = tmp;
     }
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch(`/api/edges/${encodeURIComponent(edgeId)}`, {
     method: 'PATCH',
@@ -450,9 +446,9 @@ export async function updateEdge(
 
 export async function deleteEdge(edgeId: string): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     book.edges = book.edges.filter((e) => e.id !== edgeId);
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch(`/api/edges/${encodeURIComponent(edgeId)}`, {
     method: 'DELETE',
@@ -466,7 +462,7 @@ export async function createRecomposedTree(payload: {
   nodeIds: string[];
 }): Promise<{ book: BookProject; tree: RecomposedTree }> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     const tree: RecomposedTree = {
       id: uid('tree'),
       title: payload.title,
@@ -475,8 +471,8 @@ export async function createRecomposedTree(payload: {
       createdAt: new Date().toISOString(),
     };
     book.recomposedTrees.push(tree);
-    saveLocalBook(book);
-    return { book, tree };
+    const saved = await saveStaticBook(book);
+    return { book: saved, tree };
   }
   const res = await fetch('/api/trees', {
     method: 'POST',
@@ -488,9 +484,9 @@ export async function createRecomposedTree(payload: {
 
 export async function deleteRecomposedTree(treeId: string): Promise<BookProject> {
   if (backendMode === 'static') {
-    const book = loadLocalBook();
+    const book = await loadStaticBook();
     book.recomposedTrees = book.recomposedTrees.filter((t) => t.id !== treeId);
-    return saveLocalBook(book);
+    return saveStaticBook(book);
   }
   const res = await fetch(`/api/trees/${encodeURIComponent(treeId)}`, {
     method: 'DELETE',

@@ -20,6 +20,7 @@ import type { BookPage, BookProject, ContentBlock, Footnote } from '../types/boo
 import { InlineStemmaPreview } from './InlineStemmaPreview';
 import { RichBookText } from './RichBookText';
 import { resolveAssetUrl } from '../utils/assetUrl';
+import { isStaticMode } from '../services/api';
 
 interface BookReaderViewProps {
   book: BookProject;
@@ -173,11 +174,14 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
       (pagePersonIds.has(e.sourceId) && pagePersonIds.has(e.targetId))
   );
 
+  const staticMode = isStaticMode();
   const statusLabel =
     activePage.status === 'verified'
       ? 'Vérifié'
       : activePage.status === 'ai_extracted'
-        ? 'Reconstitué par IA'
+        ? staticMode
+          ? 'Transcrit (OCR)'
+          : 'Reconstitué par IA'
         : 'Brouillon';
 
   return (
@@ -233,10 +237,16 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
             <Sparkles className="w-3.5 h-3.5" />
             <span>
               {isAnalyzing
-                ? 'Reconstitution en cours…'
+                ? staticMode
+                  ? 'Transcription OCR en cours…'
+                  : 'Reconstitution en cours…'
                 : images.length > 1
-                  ? `Reconstituer (${images.length} clichés)`
-                  : 'Reconstituer la page (IA)'}
+                  ? staticMode
+                    ? `Transcrire (${images.length} clichés · OCR)`
+                    : `Reconstituer (${images.length} clichés)`
+                  : staticMode
+                    ? 'Transcrire la page (OCR)'
+                    : 'Reconstituer la page (IA)'}
             </span>
           </button>
 

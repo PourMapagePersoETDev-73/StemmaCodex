@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowLeft, ArrowRight, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import type { BookPage } from '../types/book';
+import { isStaticMode } from '../services/api';
 
 interface QueuedPhoto {
   id: string;
@@ -309,9 +310,13 @@ export const UploadScanModal: React.FC<UploadScanModalProps> = ({
             <span className="text-xs text-stone-700 leading-relaxed">
               <strong className="font-semibold text-stone-900 flex items-center gap-1">
                 <Sparkles className="w-3.5 h-3.5 text-[#8C2D19]" />
-                Reconstituer toute la page numérique par vision IA
+                {isStaticMode()
+                  ? 'Transcrire automatiquement la page (OCR navigateur)'
+                  : 'Reconstituer toute la page numérique par vision IA'}
               </strong>
-              Assemble automatiquement tous les clichés de cette page pour extraire le texte intégral, les notes infrapaginales et les liens du stemma.
+              {isStaticMode()
+                ? 'Extrait automatiquement le texte, les notes et les noms depuis vos clichés directement dans le navigateur.'
+                : 'Assemble automatiquement tous les clichés de cette page pour extraire le texte intégral, les notes infrapaginales et les liens du stemma.'}
             </span>
           </label>
 
@@ -336,7 +341,9 @@ export const UploadScanModal: React.FC<UploadScanModalProps> = ({
             >
               {isSubmitting
                 ? runAi
-                  ? 'Reconstitution IA en cours…'
+                  ? isStaticMode()
+                    ? 'Transcription OCR en cours…'
+                    : 'Reconstitution IA en cours…'
                   : 'Enregistrement…'
                 : mode === 'append'
                   ? 'Ajouter à la page'
