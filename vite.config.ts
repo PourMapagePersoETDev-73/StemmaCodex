@@ -6,8 +6,14 @@ import { defineConfig } from 'vite';
 
 export default defineConfig(() => {
   const rootDir = import.meta.dirname;
+  const now = new Date();
+  const buildDate = `${String(now.getDate()).padStart(2, '0')}/${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
   return {
     base: process.env.VITE_BASE_PATH || '/',
+    define: {
+      __APP_VERSION__: JSON.stringify('1.1'),
+      __APP_BUILD_DATE__: JSON.stringify(buildDate),
+    },
     plugins: [
       react(),
       tailwindcss(),

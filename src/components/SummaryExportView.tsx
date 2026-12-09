@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { BookOpen, Download, FileCode2, GitFork, RotateCcw, Save, Upload } from 'lucide-react';
+import { BookOpen, Download, FileCode2, GitFork, RefreshCw, RotateCcw, Save, Upload } from 'lucide-react';
 import type { BookProject } from '../types/book';
+import { APP_BUILD_DATE, APP_VERSION, forceAppUpdate } from '../version';
 
 interface SummaryExportViewProps {
   book: BookProject;
@@ -184,6 +185,16 @@ export const SummaryExportView: React.FC<SummaryExportViewProps> = ({
             <span>{book.edges.length} liens généalogiques</span>
             <span aria-hidden="true">·</span>
             <span>{book.recomposedTrees.length} arbre(s) reconstitué(s)</span>
+            <span aria-hidden="true">·</span>
+            <span>v{APP_VERSION} ({APP_BUILD_DATE})</span>
+            <button
+              type="button"
+              onClick={() => void forceAppUpdate()}
+              className="inline-flex items-center gap-1 text-[#8C2D19] hover:underline cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>MàJ</span>
+            </button>
           </div>
         </div>
 

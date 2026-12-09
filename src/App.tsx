@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
-import { Cloud, CloudOff, LogIn, LogOut } from 'lucide-react';
+import { Cloud, CloudOff, LogIn, LogOut, RefreshCw } from 'lucide-react';
 import { BookReaderView } from './components/BookReaderView';
 import { SearchIndexView } from './components/SearchIndexView';
 import { StemmaStudioView } from './components/StemmaStudioView';
@@ -9,6 +9,7 @@ import { UploadScanModal } from './components/UploadScanModal';
 import { auth, googleProvider } from './firebase';
 import * as api from './services/api';
 import type { BookPage, BookProject, EdgeType, PersonNode } from './types/book';
+import { APP_BUILD_DATE, APP_VERSION, forceAppUpdate } from './version';
 
 type WorkspaceTab = 'reader' | 'stemma' | 'index' | 'summary';
 
@@ -27,6 +28,7 @@ export default function App() {
   const [focusPersonId, setFocusPersonId] = useState<string | null>(null);
   const [highlightQuery, setHighlightQuery] = useState<string>('');
   const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [isUpdatingApp, setIsUpdatingApp] = useState(false);
 
   const loadBookData = useCallback(async () => {
     setIsLoading(true);
@@ -231,7 +233,27 @@ export default function App() {
           })}
         </nav>
 
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
+          <div className="hidden lg:flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-stone-500 mr-1">
+            <span>v{APP_VERSION}</span>
+            <span aria-hidden="true">·</span>
+            <span>{APP_BUILD_DATE}</span>
+          </div>
+
+          <button
+            type="button"
+            disabled={isUpdatingApp}
+            onClick={() => {
+              setIsUpdatingApp(true);
+              void forceAppUpdate();
+            }}
+            title={`Version ${APP_VERSION} (${APP_BUILD_DATE}) — Recharger et appliquer la dernière mise à jour`}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium bg-white text-stone-700 border border-stone-300 rounded-md hover:border-stone-500 hover:text-stone-900 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${isUpdatingApp ? 'animate-spin' : ''}`} />
+            <span>MàJ</span>
+          </button>
+
           {authReady && (
             user ? (
               <button

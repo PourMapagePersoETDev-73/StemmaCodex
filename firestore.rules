@@ -165,7 +165,7 @@ service cloud.firestore {
 
     match /users/{userId}/projects/{projectId} {
       allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
-        && existing().ownerId == request.auth.uid;
+        && (resource == null || existing().ownerId == request.auth.uid);
       allow list: if isVerified() && isOwner(userId) && isValidId(userId)
         && resource.data.ownerId == request.auth.uid;
       allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
@@ -188,7 +188,7 @@ service cloud.firestore {
 
       match /pages/{pageId} {
         allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(pageId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
           && resource.data.ownerId == request.auth.uid;
         allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(pageId)
@@ -214,7 +214,7 @@ service cloud.firestore {
 
       match /pageImages/{imageId} {
         allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(imageId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
           && resource.data.ownerId == request.auth.uid;
         allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(imageId)
@@ -228,7 +228,7 @@ service cloud.firestore {
 
       match /persons/{personId} {
         allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(personId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
           && resource.data.ownerId == request.auth.uid;
         allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(personId)
@@ -254,7 +254,7 @@ service cloud.firestore {
 
       match /edges/{edgeId} {
         allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(edgeId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
           && resource.data.ownerId == request.auth.uid;
         allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(edgeId)
@@ -279,7 +279,7 @@ service cloud.firestore {
 
       match /recomposedTrees/{treeId} {
         allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(treeId)
-          && existing().ownerId == request.auth.uid;
+          && (resource == null || existing().ownerId == request.auth.uid);
         allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
           && resource.data.ownerId == request.auth.uid;
         allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(treeId)
