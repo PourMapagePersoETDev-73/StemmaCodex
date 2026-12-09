@@ -350,6 +350,54 @@ app.post('/api/pages/:id/analyze', async (req, res) => {
   }
 });
 
+// Stateless Gemini Vision endpoint for cloud-synced clients (Firestore / browser storage)
+app.post('/api/ai/analyze-images', async (req, res) => {
+  try {
+    const { images, folioHint } = req.body ?? {};
+    if (!Array.isArray(images) || images.length === 0) {
+      res.status(400).json({ error: 'Aucune image fournie.' });
+      return;
+    }
+
+    const imagePayloads: Array<{ mimeType: string; base64: string; label?: string }> = [];
+    for (const item of images) {
+      const url = typeof item?.url === 'string' ? item.url : typeof item?.dataUrl === 'string' ? item.dataUrl : '';
+      const label = typeof item?.label === 'string' ? item.label : undefined;
+      if (!url) continue;
+
+      if (url.startsWith('data:image/')) {
+        const match = /^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i.exec(url.trim());
+        if (match) {
+          imagePayloads.push({
+            mimeType: match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase(),
+            base64: match[2],
+            label,
+          });
+        }
+      } else if (url.startsWith('/assets/aistudio/') || url.startsWith('/api/uploads/')) {
+        imagePayloads.push({
+          ...readPageImageAsBase64(url),
+          label,
+        });
+      }
+    }
+
+    if (imagePayloads.length === 0) {
+      res.status(400).json({ error: 'Aucune image exploitable pour la vision IA.' });
+      return;
+    }
+
+    const extracted = await analyzeBookPageImages(
+      imagePayloads,
+      typeof folioHint === 'string' ? folioHint : undefined
+    );
+    res.json(extracted);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Erreur lors de l'analyse IA.";
+    res.status(500).json({ error: message });
+  }
+});
+
 // Update page transcription/metadata/folio number
 app.patch('/api/pages/:id', (req, res) => {
   const book = loadBook();

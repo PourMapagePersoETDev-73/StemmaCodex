@@ -107,6 +107,10 @@ export async function resetStaticBook(): Promise<BookProject> {
   return saveStaticBook(initial);
 }
 
+export async function importStaticBook(book: BookProject): Promise<BookProject> {
+  return saveStaticBook(book);
+}
+
 function parseOcrTextToBookStructure(
   rawText: string,
   hintFolio?: string

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { BookOpen, Download, FileCode2, GitFork, RotateCcw, Save } from 'lucide-react';
+import { BookOpen, Download, FileCode2, GitFork, RotateCcw, Save, Upload } from 'lucide-react';
 import type { BookProject } from '../types/book';
 
 interface SummaryExportViewProps {
@@ -10,6 +10,7 @@ interface SummaryExportViewProps {
     authorOrSubject?: string;
   }) => Promise<void>;
   onResetBook: () => Promise<void>;
+  onImportArchive: (book: BookProject) => Promise<void>;
   onOpenPage: (pageId: string) => void;
   onOpenStemma: (scopeId: string) => void;
 }
@@ -28,6 +29,7 @@ export const SummaryExportView: React.FC<SummaryExportViewProps> = ({
   book,
   onUpdateMeta,
   onResetBook,
+  onImportArchive,
   onOpenPage,
   onOpenStemma,
 }) => {
@@ -35,6 +37,8 @@ export const SummaryExportView: React.FC<SummaryExportViewProps> = ({
   const [subtitle, setSubtitle] = useState(book.subtitle);
   const [authorOrSubject, setAuthorOrSubject] = useState(book.authorOrSubject);
   const [savedNotice, setSavedNotice] = useState(false);
+  const [importStatus, setImportStatus] = useState<string | null>(null);
+  const [isImporting, setIsImporting] = useState(false);
 
   const handleSaveMeta = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -97,6 +101,27 @@ export const SummaryExportView: React.FC<SummaryExportViewProps> = ({
       'stemmacodex-archive.json',
       'application/json;charset=utf-8'
     );
+  };
+
+  const handleImportJson = async (file: File | null) => {
+    if (!file) return;
+    setIsImporting(true);
+    setImportStatus(null);
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as BookProject;
+      if (!parsed || !Array.isArray(parsed.pages)) {
+        throw new Error('Fichier archive invalide (pages manquantes).');
+      }
+      await onImportArchive(parsed);
+      setImportStatus('Archive restaurée et enregistrée.');
+    } catch (err) {
+      setImportStatus(
+        err instanceof Error ? err.message : "Impossible d'importer l'archive JSON."
+      );
+    } finally {
+      setIsImporting(false);
+    }
   };
 
   const handleExportGedcom = () => {
@@ -187,8 +212,29 @@ export const SummaryExportView: React.FC<SummaryExportViewProps> = ({
             <FileCode2 className="w-3.5 h-3.5" />
             <span>Archive JSON</span>
           </button>
+          <label className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-stone-300 text-stone-800 rounded-md hover:border-[#8C2D19] cursor-pointer">
+            <Upload className="w-3.5 h-3.5" />
+            <span>{isImporting ? 'Restauration…' : 'Restaurer JSON'}</span>
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              disabled={isImporting}
+              onChange={(e) => {
+                const file = e.target.files?.[0] ?? null;
+                void handleImportJson(file);
+                e.target.value = '';
+              }}
+            />
+          </label>
         </div>
       </div>
+
+      {importStatus && (
+        <div className="bg-stone-100 border border-stone-300 rounded-md px-4 py-2.5 text-xs text-stone-800">
+          {importStatus}
+        </div>
+      )}
 
       {/* Table of Contents (Sorted by Folio) */}
       <section className="space-y-4">

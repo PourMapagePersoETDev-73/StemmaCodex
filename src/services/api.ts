@@ -1,54 +1,260 @@
 import type {
   BookPage,
   BookProject,
+  ContentBlock,
   EdgeType,
+  Footnote,
   GenealogyEdge,
-  PageImage,
   PersonNode,
   RecomposedTree,
 } from '../types/book';
+import { compressScanDataUrl } from '../utils/imageCompression';
 import {
+  applyAiExtractionToFirestore,
+  batchUpdateFirestorePositions,
+  createFirestoreEdge,
+  createFirestorePerson,
+  createFirestoreRecomposedTree,
+  deleteFirestoreEdge,
+  deleteFirestorePage,
+  deleteFirestorePerson,
+  deleteFirestoreRecomposedTree,
+  fetchFirestoreBook,
+  mergeFirestorePersons,
+  removeFirestorePageImage,
+  replaceBookInFirestore,
+  saveNewOrUpdatedFirestorePage,
+  updateFirestoreBookMeta,
+  updateFirestoreEdge,
+  updateFirestorePageFields,
+  updateFirestorePerson,
+} from './firestoreEngine';
+import {
+  importStaticBook,
   loadStaticBook,
   resetStaticBook,
   runBrowserOcrAndStructure,
   saveStaticBook,
 } from './staticBrowserEngine';
+import { INITIAL_BOOK_PROJECT } from '../../server/seedBook';
 
-let backendMode: 'unknown' | 'server' | 'static' = 'unknown';
+let cloudUserId: string | null = null;
+let serverCapability: 'unknown' | 'available' | 'unavailable' = 'unknown';
+
+export function setCloudUserId(uid: string | null): void {
+  cloudUserId = uid;
+}
+
+export function getCloudUserId(): string | null {
+  return cloudUserId;
+}
 
 export function isStaticMode(): boolean {
-  return backendMode === 'static';
+  return serverCapability === 'unavailable';
+}
+
+export function isCloudMode(): boolean {
+  return Boolean(cloudUserId);
 }
 
 function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-async function handleResponse<T>(res: Response): Promise<T> {
-  const contentType = res.headers.get('content-type') || '';
-  if (!contentType.includes('application/json')) {
-    throw new Error('STATIC_FALLBACK');
+async function detectServerCapability(): Promise<boolean> {
+  if (serverCapability === 'available') return true;
+  if (serverCapability === 'unavailable') return false;
+  try {
+    const res = await fetch('/api/book');
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      serverCapability = 'available';
+      return true;
+    }
+  } catch {
+    // static host
   }
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Erreur serveur (${res.status})`);
+  serverCapability = 'unavailable';
+  return false;
+}
+
+interface ExtractedPagePayload {
+  folio?: string;
+  runningHeader?: string;
+  chapter?: string;
+  blocks: ContentBlock[];
+  footnotes: Footnote[];
+  mentionedNames: string[];
+  stemmaNodes?: Array<{
+    localId: string;
+    canonicalName: string;
+    gens?: string;
+    titles?: string;
+    dates?: string;
+    notes?: string;
+    isUncertain?: boolean;
+    xPercent: number;
+    yPercent: number;
+  }>;
+  stemmaEdges?: Array<{
+    sourceLocalId: string;
+    targetLocalId: string;
+    type: EdgeType;
+    label?: string;
+  }>;
+}
+
+async function analyzeImagesUnified(
+  images: Array<{ url: string; label?: string }>,
+  folioHint?: string
+): Promise<ExtractedPagePayload> {
+  const hasServer = await detectServerCapability();
+  if (hasServer) {
+    try {
+      const res = await fetch('/api/ai/analyze-images', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ images, folioHint }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error((data as { error?: string }).error || `Erreur serveur (${res.status})`);
+        }
+        return data as ExtractedPagePayload;
+      }
+      serverCapability = 'unavailable';
+    } catch (err) {
+      if (serverCapability === 'available') {
+        throw err;
+      }
+    }
   }
-  return data as T;
+
+  return runBrowserOcrAndStructure(
+    images.map((i) => i.url),
+    folioHint
+  );
+}
+
+function applyLocalAiExtraction(
+  book: BookProject,
+  page: BookPage,
+  extracted: ExtractedPagePayload,
+  replaceStemma: boolean,
+  explicitFolio?: string,
+  explicitHeader?: string
+) {
+  page.folio = explicitFolio?.trim() || extracted.folio || page.folio;
+  page.runningHeader =
+    explicitHeader?.trim() ||
+    (page.runningHeader === 'Nouvelle page' ? extracted.runningHeader : undefined) ||
+    extracted.runningHeader ||
+    page.runningHeader;
+  page.chapter = extracted.chapter || page.chapter;
+
+  const existingPagePersonIds = book.persons
+    .filter((p) => p.pageRefs.includes(page.id))
+    .map((p) => p.id);
+  let stemmaNodeIds = existingPagePersonIds;
+
+  if ((replaceStemma || existingPagePersonIds.length === 0) && extracted.stemmaNodes?.length) {
+    if (replaceStemma) {
+      const removeSet = new Set(
+        book.persons
+          .filter((p) => p.pageRefs.length === 1 && p.pageRefs[0] === page.id)
+          .map((p) => p.id)
+      );
+      book.persons = book.persons
+        .filter((p) => !removeSet.has(p.id))
+        .map((p) => ({ ...p, pageRefs: p.pageRefs.filter((r) => r !== page.id) }));
+      book.edges = book.edges.filter(
+        (e) => e.pageId !== page.id && !removeSet.has(e.sourceId) && !removeSet.has(e.targetId)
+      );
+    }
+
+    const localToGlobalId = new Map<string, string>();
+    const newPersons: PersonNode[] = extracted.stemmaNodes.map((node, idx) => {
+      const id = uid('p');
+      localToGlobalId.set(node.localId, id);
+      return {
+        id,
+        canonicalName: node.canonicalName,
+        gens: node.gens,
+        titles: node.titles,
+        dates: node.dates,
+        notes: node.notes,
+        isUncertain: Boolean(node.isUncertain),
+        pageRefs: [page.id],
+        x: Math.round(
+          ((Number.isFinite(node.xPercent) ? node.xPercent : (idx % 4) * 25 + 12) / 100) * 1100 +
+            80
+        ),
+        y: Math.round(
+          ((Number.isFinite(node.yPercent) ? node.yPercent : Math.floor(idx / 4) * 25 + 12) / 100) *
+            700 +
+            60
+        ),
+      };
+    });
+
+    for (const edge of extracted.stemmaEdges ?? []) {
+      const sourceId = localToGlobalId.get(edge.sourceLocalId);
+      const targetId = localToGlobalId.get(edge.targetLocalId);
+      if (sourceId && targetId && sourceId !== targetId) {
+        book.edges.push({
+          id: uid('e'),
+          sourceId,
+          targetId,
+          type: edge.type,
+          label: edge.label,
+          pageId: page.id,
+        });
+      }
+    }
+
+    book.persons.push(...newPersons);
+    stemmaNodeIds = newPersons.map((p) => p.id);
+  }
+
+  const existingStemmata = page.blocks.filter((b) => b.type === 'stemma');
+  const nextBlocks: ContentBlock[] = extracted.blocks.map((block) =>
+    block.type === 'stemma'
+      ? {
+          type: 'stemma' as const,
+          stemmaTitle: block.stemmaTitle || `Stemma — p. ${page.folio}`,
+          stemmaNodeIds,
+        }
+      : {
+          type: block.type,
+          text: block.text || '',
+        }
+  );
+  if (stemmaNodeIds.length > 0 && !nextBlocks.some((b) => b.type === 'stemma')) {
+    nextBlocks.push(
+      ...existingStemmata,
+      ...(existingStemmata.length === 0
+        ? [{ type: 'stemma' as const, stemmaTitle: `Stemma — p. ${page.folio}`, stemmaNodeIds }]
+        : [])
+    );
+  }
+  page.blocks = nextBlocks;
+  if (extracted.footnotes.length > 0) {
+    page.footnotes = extracted.footnotes;
+  }
+  page.mentionedNames = Array.from(
+    new Set([...(page.mentionedNames ?? []), ...extracted.mentionedNames])
+  );
+  page.status = 'ai_extracted';
 }
 
 export async function fetchBook(): Promise<BookProject> {
-  if (backendMode === 'static') {
-    return loadStaticBook();
+  void detectServerCapability();
+  if (cloudUserId) {
+    return fetchFirestoreBook(cloudUserId);
   }
-  try {
-    const res = await fetch('/api/book');
-    const data = await handleResponse<BookProject>(res);
-    backendMode = 'server';
-    return data;
-  } catch {
-    backendMode = 'static';
-    return loadStaticBook();
-  }
+  return loadStaticBook();
 }
 
 export async function updateBookMeta(payload: {
@@ -56,27 +262,37 @@ export async function updateBookMeta(payload: {
   subtitle?: string;
   authorOrSubject?: string;
 }): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    if (payload.title?.trim()) book.title = payload.title.trim();
-    if (payload.subtitle !== undefined) book.subtitle = payload.subtitle.trim();
-    if (payload.authorOrSubject !== undefined) book.authorOrSubject = payload.authorOrSubject.trim();
-    return saveStaticBook(book);
+  if (cloudUserId) {
+    return updateFirestoreBookMeta(cloudUserId, payload);
   }
-  const res = await fetch('/api/book/meta', {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  if (payload.title?.trim()) book.title = payload.title.trim();
+  if (payload.subtitle !== undefined) book.subtitle = payload.subtitle.trim();
+  if (payload.authorOrSubject !== undefined) book.authorOrSubject = payload.authorOrSubject.trim();
+  return saveStaticBook(book);
 }
 
 export async function resetBookProject(): Promise<BookProject> {
-  if (backendMode === 'static') {
-    return resetStaticBook();
+  if (cloudUserId) {
+    return replaceBookInFirestore(cloudUserId, structuredClone(INITIAL_BOOK_PROJECT));
   }
-  const res = await fetch('/api/book/reset', { method: 'POST' });
-  return handleResponse<BookProject>(res);
+  return resetStaticBook();
+}
+
+export async function importBookArchive(rawBook: BookProject): Promise<BookProject> {
+  const normalized: BookProject = {
+    title: rawBook.title || INITIAL_BOOK_PROJECT.title,
+    subtitle: rawBook.subtitle || '',
+    authorOrSubject: rawBook.authorOrSubject || '',
+    pages: Array.isArray(rawBook.pages) ? rawBook.pages : [],
+    persons: Array.isArray(rawBook.persons) ? rawBook.persons : [],
+    edges: Array.isArray(rawBook.edges) ? rawBook.edges : [],
+    recomposedTrees: Array.isArray(rawBook.recomposedTrees) ? rawBook.recomposedTrees : [],
+  };
+  if (cloudUserId) {
+    return replaceBookInFirestore(cloudUserId, normalized);
+  }
+  return importStaticBook(normalized);
 }
 
 export async function uploadPageScan(payload: {
@@ -86,32 +302,43 @@ export async function uploadPageScan(payload: {
   targetPageId?: string;
   runAi?: boolean;
 }): Promise<{ book: BookProject; page: BookPage }> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    const savedImages: PageImage[] = payload.imagesDataUrls.map((url, idx) => ({
+  const compressedUrls = await Promise.all(
+    payload.imagesDataUrls.map((u) => compressScanDataUrl(u))
+  );
+
+  if (cloudUserId) {
+    const book = await fetchFirestoreBook(cloudUserId);
+    const preparedImages = compressedUrls.map((dataUrl, idx) => ({
       id: uid('img'),
-      url,
+      dataUrl,
       label:
-        payload.imagesDataUrls.length > 1
-          ? `Cliché ${idx + 1}/${payload.imagesDataUrls.length}`
+        compressedUrls.length > 1
+          ? `Cliché ${idx + 1}/${compressedUrls.length}`
           : 'Page complète',
     }));
 
     let page: BookPage;
+    let isNew = false;
+
     if (payload.targetPageId) {
       const existing = book.pages.find((p) => p.id === payload.targetPageId);
       if (!existing) throw new Error('Page cible introuvable.');
-      existing.images.push(...savedImages);
+      existing.images.push(
+        ...preparedImages.map((img) => ({ id: img.id, url: img.dataUrl, label: img.label }))
+      );
+      if (payload.folio?.trim()) existing.folio = payload.folio.trim();
+      if (payload.runningHeader?.trim()) existing.runningHeader = payload.runningHeader.trim();
       page = existing;
     } else {
+      isNew = true;
       const folio = payload.folio?.trim() || String(book.pages.length + 1);
       const header = payload.runningHeader?.trim() || 'Nouvelle page';
       page = {
         id: uid('page'),
         folio,
         runningHeader: header,
-        chapter: `${header} (p. ${folio})`,
-        images: savedImages,
+        chapter: payload.runningHeader?.trim() || `Page ${folio}`,
+        images: preparedImages.map((img) => ({ id: img.id, url: img.dataUrl, label: img.label })),
         blocks: [
           {
             type: 'paragraph',
@@ -123,123 +350,190 @@ export async function uploadPageScan(payload: {
         status: 'draft',
         createdAt: new Date().toISOString(),
       };
-      book.pages.push(page);
     }
+
+    await saveNewOrUpdatedFirestorePage(cloudUserId, page, isNew, preparedImages);
 
     if (payload.runAi) {
-      const extracted = await runBrowserOcrAndStructure(
-        page.images.map((i) => i.url),
+      const extracted = await analyzeImagesUnified(
+        page.images.map((i) => ({ url: i.url, label: i.label })),
         payload.folio?.trim() || page.folio
       );
-      page.folio = payload.folio?.trim() || extracted.folio || page.folio;
-      page.runningHeader = payload.runningHeader?.trim() || extracted.runningHeader || page.runningHeader;
-      page.chapter = extracted.chapter || page.chapter;
-      page.blocks = extracted.blocks;
-      page.footnotes = extracted.footnotes;
-      page.mentionedNames = Array.from(new Set([...page.mentionedNames, ...extracted.mentionedNames]));
-      page.status = 'ai_extracted';
+      await applyAiExtractionToFirestore(
+        cloudUserId,
+        book,
+        page,
+        extracted,
+        Boolean(payload.targetPageId),
+        payload.folio?.trim()
+      );
     }
 
-    const saved = await saveStaticBook(book);
-    return { book: saved, page };
+    const updatedBook = await fetchFirestoreBook(cloudUserId);
+    const updatedPage = updatedBook.pages.find((p) => p.id === page.id) || page;
+    return { book: updatedBook, page: updatedPage };
   }
 
-  const res = await fetch('/api/pages/upload', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return handleResponse<{ book: BookProject; page: BookPage }>(res);
+  // Local IndexedDB mode (when not signed in)
+  const book = await loadStaticBook();
+  const savedImages = compressedUrls.map((url, idx) => ({
+    id: uid('img'),
+    url,
+    label:
+      compressedUrls.length > 1
+        ? `Cliché ${idx + 1}/${compressedUrls.length}`
+        : 'Page complète',
+  }));
+
+  let page: BookPage;
+  if (payload.targetPageId) {
+    const existing = book.pages.find((p) => p.id === payload.targetPageId);
+    if (!existing) throw new Error('Page cible introuvable.');
+    existing.images.push(...savedImages);
+    page = existing;
+  } else {
+    const folio = payload.folio?.trim() || String(book.pages.length + 1);
+    const header = payload.runningHeader?.trim() || 'Nouvelle page';
+    page = {
+      id: uid('page'),
+      folio,
+      runningHeader: header,
+      chapter: `${header} (p. ${folio})`,
+      images: savedImages,
+      blocks: [
+        {
+          type: 'paragraph',
+          text: 'Page importée. Saisissez le texte manuellement ou lancez la transcription.',
+        },
+      ],
+      footnotes: [],
+      mentionedNames: [],
+      status: 'draft',
+      createdAt: new Date().toISOString(),
+    };
+    book.pages.push(page);
+  }
+
+  if (payload.runAi) {
+    const extracted = await analyzeImagesUnified(
+      page.images.map((i) => ({ url: i.url, label: i.label })),
+      payload.folio?.trim() || page.folio
+    );
+    applyLocalAiExtraction(
+      book,
+      page,
+      extracted,
+      Boolean(payload.targetPageId),
+      payload.folio,
+      payload.runningHeader
+    );
+  }
+
+  const saved = await saveStaticBook(book);
+  return { book: saved, page };
 }
 
 export async function addImagesToPage(
   pageId: string,
   imagesDataUrls: string[]
 ): Promise<{ book: BookProject; page: BookPage }> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
+  const compressedUrls = await Promise.all(imagesDataUrls.map((u) => compressScanDataUrl(u)));
+
+  if (cloudUserId) {
+    const book = await fetchFirestoreBook(cloudUserId);
     const page = book.pages.find((p) => p.id === pageId);
     if (!page) throw new Error('Page introuvable.');
     const startIdx = page.images.length;
+    const newItems = compressedUrls.map((dataUrl, idx) => ({
+      id: uid('img'),
+      dataUrl,
+      label: `Cliché ${startIdx + idx + 1}`,
+    }));
     page.images.push(
-      ...imagesDataUrls.map((url, idx) => ({
-        id: uid('img'),
-        url,
-        label: `Cliché ${startIdx + idx + 1}`,
-      }))
+      ...newItems.map((item) => ({ id: item.id, url: item.dataUrl, label: item.label }))
     );
-    const saved = await saveStaticBook(book);
-    return { book: saved, page };
+    await saveNewOrUpdatedFirestorePage(cloudUserId, page, false, newItems);
+    const updatedBook = await fetchFirestoreBook(cloudUserId);
+    return { book: updatedBook, page: updatedBook.pages.find((p) => p.id === pageId) || page };
   }
 
-  const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}/images`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ imagesDataUrls }),
-  });
-  return handleResponse<{ book: BookProject; page: BookPage }>(res);
+  const book = await loadStaticBook();
+  const page = book.pages.find((p) => p.id === pageId);
+  if (!page) throw new Error('Page introuvable.');
+  const startIdx = page.images.length;
+  page.images.push(
+    ...compressedUrls.map((url, idx) => ({
+      id: uid('img'),
+      url,
+      label: `Cliché ${startIdx + idx + 1}`,
+    }))
+  );
+  const saved = await saveStaticBook(book);
+  return { book: saved, page };
 }
 
 export async function deletePageImage(
   pageId: string,
   imageId: string
 ): Promise<{ book: BookProject; page: BookPage }> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
+  if (cloudUserId) {
+    const book = await fetchFirestoreBook(cloudUserId);
     const page = book.pages.find((p) => p.id === pageId);
     if (!page) throw new Error('Page introuvable.');
     if (page.images.length <= 1) {
       throw new Error('Une page doit conserver au moins une image source.');
     }
-    page.images = page.images.filter((img) => img.id !== imageId);
-    const saved = await saveStaticBook(book);
-    return { book: saved, page };
+    const updatedBook = await removeFirestorePageImage(cloudUserId, page, imageId);
+    return {
+      book: updatedBook,
+      page: updatedBook.pages.find((p) => p.id === pageId) || page,
+    };
   }
 
-  const res = await fetch(
-    `/api/pages/${encodeURIComponent(pageId)}/images/${encodeURIComponent(imageId)}`,
-    { method: 'DELETE' }
-  );
-  return handleResponse<{ book: BookProject; page: BookPage }>(res);
+  const book = await loadStaticBook();
+  const page = book.pages.find((p) => p.id === pageId);
+  if (!page) throw new Error('Page introuvable.');
+  if (page.images.length <= 1) {
+    throw new Error('Une page doit conserver au moins une image source.');
+  }
+  page.images = page.images.filter((img) => img.id !== imageId);
+  const saved = await saveStaticBook(book);
+  return { book: saved, page };
 }
 
 export async function analyzePageWithAi(
   pageId: string,
   replaceStemma = false
 ): Promise<{ book: BookProject; page: BookPage }> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
+  if (cloudUserId) {
+    const book = await fetchFirestoreBook(cloudUserId);
     const page = book.pages.find((p) => p.id === pageId);
     if (!page) throw new Error('Page introuvable.');
-
-    const extracted = await runBrowserOcrAndStructure(
-      page.images.map((i) => i.url),
+    const extracted = await analyzeImagesUnified(
+      page.images.map((i) => ({ url: i.url, label: i.label })),
       page.folio
     );
-
-    const existingStemmata = page.blocks.filter((b) => b.type === 'stemma');
-    page.blocks = [...extracted.blocks, ...existingStemmata];
-    if (extracted.footnotes.length > 0) {
-      page.footnotes = extracted.footnotes;
-    }
-    page.mentionedNames = Array.from(
-      new Set([...(page.mentionedNames ?? []), ...extracted.mentionedNames])
-    );
-    if (extracted.runningHeader && page.runningHeader === 'Nouvelle page') {
-      page.runningHeader = extracted.runningHeader;
-    }
-    page.status = 'ai_extracted';
-
-    const saved = await saveStaticBook(book);
-    return { book: saved, page };
+    await applyAiExtractionToFirestore(cloudUserId, book, page, extracted, replaceStemma, page.folio);
+    const updatedBook = await fetchFirestoreBook(cloudUserId);
+    return {
+      book: updatedBook,
+      page: updatedBook.pages.find((p) => p.id === pageId) || page,
+    };
   }
 
-  const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}/analyze`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ replaceStemma }),
-  });
-  return handleResponse<{ book: BookProject; page: BookPage }>(res);
+  const book = await loadStaticBook();
+  const page = book.pages.find((p) => p.id === pageId);
+  if (!page) throw new Error('Page introuvable.');
+
+  const extracted = await analyzeImagesUnified(
+    page.images.map((i) => ({ url: i.url, label: i.label })),
+    page.folio
+  );
+
+  applyLocalAiExtraction(book, page, extracted, replaceStemma, page.folio);
+
+  const saved = await saveStaticBook(book);
+  return { book: saved, page };
 }
 
 export async function updatePage(
@@ -248,153 +542,125 @@ export async function updatePage(
     Pick<BookPage, 'folio' | 'runningHeader' | 'chapter' | 'blocks' | 'footnotes' | 'mentionedNames' | 'status'>
   >
 ): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    const page = book.pages.find((p) => p.id === pageId);
-    if (!page) throw new Error('Page introuvable.');
-    Object.assign(page, payload);
-    return saveStaticBook(book);
+  if (cloudUserId) {
+    return updateFirestorePageFields(cloudUserId, pageId, payload);
   }
-  const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  const page = book.pages.find((p) => p.id === pageId);
+  if (!page) throw new Error('Page introuvable.');
+  Object.assign(page, payload);
+  return saveStaticBook(book);
 }
 
 export async function deletePage(pageId: string): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    book.pages = book.pages.filter((p) => p.id !== pageId);
-    const orphanIds = new Set(
-      book.persons
-        .filter((p) => p.pageRefs.length === 1 && p.pageRefs[0] === pageId)
-        .map((p) => p.id)
-    );
-    book.persons = book.persons
-      .filter((p) => !orphanIds.has(p.id))
-      .map((p) => ({ ...p, pageRefs: p.pageRefs.filter((r) => r !== pageId) }));
-    book.edges = book.edges.filter(
-      (e) => e.pageId !== pageId && !orphanIds.has(e.sourceId) && !orphanIds.has(e.targetId)
-    );
-    return saveStaticBook(book);
+  if (cloudUserId) {
+    const book = await fetchFirestoreBook(cloudUserId);
+    return deleteFirestorePage(cloudUserId, book, pageId);
   }
-  const res = await fetch(`/api/pages/${encodeURIComponent(pageId)}`, {
-    method: 'DELETE',
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  book.pages = book.pages.filter((p) => p.id !== pageId);
+  const orphanIds = new Set(
+    book.persons
+      .filter((p) => p.pageRefs.length === 1 && p.pageRefs[0] === pageId)
+      .map((p) => p.id)
+  );
+  book.persons = book.persons
+    .filter((p) => !orphanIds.has(p.id))
+    .map((p) => ({ ...p, pageRefs: p.pageRefs.filter((r) => r !== pageId) }));
+  book.edges = book.edges.filter(
+    (e) => e.pageId !== pageId && !orphanIds.has(e.sourceId) && !orphanIds.has(e.targetId)
+  );
+  return saveStaticBook(book);
 }
 
 export async function createPerson(
   payload: Omit<PersonNode, 'id'>
 ): Promise<{ book: BookProject; person: PersonNode }> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    const person: PersonNode = { ...payload, id: uid('p') };
-    book.persons.push(person);
-    const saved = await saveStaticBook(book);
-    return { book: saved, person };
+  if (cloudUserId) {
+    return createFirestorePerson(cloudUserId, payload);
   }
-  const res = await fetch('/api/persons', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return handleResponse<{ book: BookProject; person: PersonNode }>(res);
+  const book = await loadStaticBook();
+  const person: PersonNode = { ...payload, id: uid('p') };
+  book.persons.push(person);
+  const saved = await saveStaticBook(book);
+  return { book: saved, person };
 }
 
 export async function updatePerson(
   personId: string,
   payload: Partial<Omit<PersonNode, 'id'>>
 ): Promise<{ book: BookProject; person: PersonNode }> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    const person = book.persons.find((p) => p.id === personId);
-    if (!person) throw new Error('Personnage introuvable.');
-    Object.assign(person, payload);
-    const saved = await saveStaticBook(book);
-    return { book: saved, person };
+  if (cloudUserId) {
+    return updateFirestorePerson(cloudUserId, personId, payload);
   }
-  const res = await fetch(`/api/persons/${encodeURIComponent(personId)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return handleResponse<{ book: BookProject; person: PersonNode }>(res);
+  const book = await loadStaticBook();
+  const person = book.persons.find((p) => p.id === personId);
+  if (!person) throw new Error('Personnage introuvable.');
+  Object.assign(person, payload);
+  const saved = await saveStaticBook(book);
+  return { book: saved, person };
 }
 
 export async function batchUpdatePersonPositions(
   positions: Array<{ id: string; x: number; y: number }>
 ): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    const map = new Map(positions.map((pos) => [pos.id, pos]));
-    for (const p of book.persons) {
-      const pos = map.get(p.id);
-      if (pos) {
-        p.x = Math.round(pos.x);
-        p.y = Math.round(pos.y);
-      }
-    }
-    return saveStaticBook(book);
+  if (cloudUserId) {
+    return batchUpdateFirestorePositions(cloudUserId, positions);
   }
-  const res = await fetch('/api/persons/positions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ positions }),
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  const map = new Map(positions.map((pos) => [pos.id, pos]));
+  for (const p of book.persons) {
+    const pos = map.get(p.id);
+    if (pos) {
+      p.x = Math.round(pos.x);
+      p.y = Math.round(pos.y);
+    }
+  }
+  return saveStaticBook(book);
 }
 
 export async function mergePersons(keepId: string, mergeId: string): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    const keep = book.persons.find((p) => p.id === keepId);
-    const target = book.persons.find((p) => p.id === mergeId);
-    if (!keep || !target) throw new Error('Personnage introuvable.');
-    keep.pageRefs = Array.from(new Set([...keep.pageRefs, ...target.pageRefs]));
-    if (!keep.gens && target.gens) keep.gens = target.gens;
-    if (!keep.titles && target.titles) keep.titles = target.titles;
-    if (!keep.dates && target.dates) keep.dates = target.dates;
-    if (target.notes && keep.notes !== target.notes) {
-      keep.notes = keep.notes ? `${keep.notes} · ${target.notes}` : target.notes;
-    }
-    const seen = new Set<string>();
-    const nextEdges: GenealogyEdge[] = [];
-    for (const edge of book.edges) {
-      const sourceId = edge.sourceId === mergeId ? keepId : edge.sourceId;
-      const targetId = edge.targetId === mergeId ? keepId : edge.targetId;
-      if (sourceId === targetId) continue;
-      const k = `${sourceId}|${targetId}|${edge.type}`;
-      if (!seen.has(k)) {
-        seen.add(k);
-        nextEdges.push({ ...edge, sourceId, targetId });
-      }
-    }
-    book.edges = nextEdges;
-    book.persons = book.persons.filter((p) => p.id !== mergeId);
-    return saveStaticBook(book);
+  if (cloudUserId) {
+    const book = await fetchFirestoreBook(cloudUserId);
+    return mergeFirestorePersons(cloudUserId, book, keepId, mergeId);
   }
-  const res = await fetch('/api/persons/merge', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ keepId, mergeId }),
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  const keep = book.persons.find((p) => p.id === keepId);
+  const target = book.persons.find((p) => p.id === mergeId);
+  if (!keep || !target) throw new Error('Personnage introuvable.');
+  keep.pageRefs = Array.from(new Set([...keep.pageRefs, ...target.pageRefs]));
+  if (!keep.gens && target.gens) keep.gens = target.gens;
+  if (!keep.titles && target.titles) keep.titles = target.titles;
+  if (!keep.dates && target.dates) keep.dates = target.dates;
+  if (target.notes && keep.notes !== target.notes) {
+    keep.notes = keep.notes ? `${keep.notes} · ${target.notes}` : target.notes;
+  }
+  const seen = new Set<string>();
+  const nextEdges: GenealogyEdge[] = [];
+  for (const edge of book.edges) {
+    const sourceId = edge.sourceId === mergeId ? keepId : edge.sourceId;
+    const targetId = edge.targetId === mergeId ? keepId : edge.targetId;
+    if (sourceId === targetId) continue;
+    const k = `${sourceId}|${targetId}|${edge.type}`;
+    if (!seen.has(k)) {
+      seen.add(k);
+      nextEdges.push({ ...edge, sourceId, targetId });
+    }
+  }
+  book.edges = nextEdges;
+  book.persons = book.persons.filter((p) => p.id !== mergeId);
+  return saveStaticBook(book);
 }
 
 export async function deletePerson(personId: string): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    book.persons = book.persons.filter((p) => p.id !== personId);
-    book.edges = book.edges.filter((e) => e.sourceId !== personId && e.targetId !== personId);
-    return saveStaticBook(book);
+  if (cloudUserId) {
+    const book = await fetchFirestoreBook(cloudUserId);
+    return deleteFirestorePerson(cloudUserId, book, personId);
   }
-  const res = await fetch(`/api/persons/${encodeURIComponent(personId)}`, {
-    method: 'DELETE',
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  book.persons = book.persons.filter((p) => p.id !== personId);
+  book.edges = book.edges.filter((e) => e.sourceId !== personId && e.targetId !== personId);
+  return saveStaticBook(book);
 }
 
 export async function createEdge(payload: {
@@ -404,56 +670,46 @@ export async function createEdge(payload: {
   label?: string;
   pageId?: string;
 }): Promise<{ book: BookProject; edge: GenealogyEdge }> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    const edge: GenealogyEdge = { ...payload, id: uid('e') };
-    book.edges.push(edge);
-    const saved = await saveStaticBook(book);
-    return { book: saved, edge };
+  if (cloudUserId) {
+    return createFirestoreEdge(cloudUserId, payload);
   }
-  const res = await fetch('/api/edges', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return handleResponse<{ book: BookProject; edge: GenealogyEdge }>(res);
+  const book = await loadStaticBook();
+  const edge: GenealogyEdge = { ...payload, id: uid('e') };
+  book.edges.push(edge);
+  const saved = await saveStaticBook(book);
+  return { book: saved, edge };
 }
 
 export async function updateEdge(
   edgeId: string,
   payload: { type?: EdgeType; label?: string; swap?: boolean }
 ): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
+  if (cloudUserId) {
+    const book = await fetchFirestoreBook(cloudUserId);
     const edge = book.edges.find((e) => e.id === edgeId);
     if (!edge) throw new Error('Lien introuvable.');
-    if (payload.type) edge.type = payload.type;
-    if (payload.label !== undefined) edge.label = payload.label || undefined;
-    if (payload.swap) {
-      const tmp = edge.sourceId;
-      edge.sourceId = edge.targetId;
-      edge.targetId = tmp;
-    }
-    return saveStaticBook(book);
+    return updateFirestoreEdge(cloudUserId, edge, payload);
   }
-  const res = await fetch(`/api/edges/${encodeURIComponent(edgeId)}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  const edge = book.edges.find((e) => e.id === edgeId);
+  if (!edge) throw new Error('Lien introuvable.');
+  if (payload.type) edge.type = payload.type;
+  if (payload.label !== undefined) edge.label = payload.label || undefined;
+  if (payload.swap) {
+    const tmp = edge.sourceId;
+    edge.sourceId = edge.targetId;
+    edge.targetId = tmp;
+  }
+  return saveStaticBook(book);
 }
 
 export async function deleteEdge(edgeId: string): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    book.edges = book.edges.filter((e) => e.id !== edgeId);
-    return saveStaticBook(book);
+  if (cloudUserId) {
+    return deleteFirestoreEdge(cloudUserId, edgeId);
   }
-  const res = await fetch(`/api/edges/${encodeURIComponent(edgeId)}`, {
-    method: 'DELETE',
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  book.edges = book.edges.filter((e) => e.id !== edgeId);
+  return saveStaticBook(book);
 }
 
 export async function createRecomposedTree(payload: {
@@ -461,35 +717,27 @@ export async function createRecomposedTree(payload: {
   description?: string;
   nodeIds: string[];
 }): Promise<{ book: BookProject; tree: RecomposedTree }> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    const tree: RecomposedTree = {
-      id: uid('tree'),
-      title: payload.title,
-      description: payload.description,
-      nodeIds: payload.nodeIds,
-      createdAt: new Date().toISOString(),
-    };
-    book.recomposedTrees.push(tree);
-    const saved = await saveStaticBook(book);
-    return { book: saved, tree };
+  if (cloudUserId) {
+    return createFirestoreRecomposedTree(cloudUserId, payload);
   }
-  const res = await fetch('/api/trees', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
-  });
-  return handleResponse<{ book: BookProject; tree: RecomposedTree }>(res);
+  const book = await loadStaticBook();
+  const tree: RecomposedTree = {
+    id: uid('tree'),
+    title: payload.title,
+    description: payload.description,
+    nodeIds: payload.nodeIds,
+    createdAt: new Date().toISOString(),
+  };
+  book.recomposedTrees.push(tree);
+  const saved = await saveStaticBook(book);
+  return { book: saved, tree };
 }
 
 export async function deleteRecomposedTree(treeId: string): Promise<BookProject> {
-  if (backendMode === 'static') {
-    const book = await loadStaticBook();
-    book.recomposedTrees = book.recomposedTrees.filter((t) => t.id !== treeId);
-    return saveStaticBook(book);
+  if (cloudUserId) {
+    return deleteFirestoreRecomposedTree(cloudUserId, treeId);
   }
-  const res = await fetch(`/api/trees/${encodeURIComponent(treeId)}`, {
-    method: 'DELETE',
-  });
-  return handleResponse<BookProject>(res);
+  const book = await loadStaticBook();
+  book.recomposedTrees = book.recomposedTrees.filter((t) => t.id !== treeId);
+  return saveStaticBook(book);
 }

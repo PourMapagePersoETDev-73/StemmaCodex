@@ -1,0 +1,404 @@
+{
+  "entities": {
+    "BookProjectMeta": {
+      "title": "BookProjectMeta",
+      "description": "Bibliographic metadata and root container for a user's digitized book project.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the project owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Title of the reconstructed book.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Subtitle of the reconstructed book.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "authorOrSubject": {
+          "type": "string",
+          "description": "Author or historical subject summary.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "seeded": {
+          "type": "boolean",
+          "description": "Whether the initial sample pages have been seeded."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": ["ownerId", "title", "subtitle", "authorOrSubject", "seeded", "createdAt", "updatedAt"]
+    },
+    "BookPage": {
+      "title": "BookPage",
+      "description": "A digitized book page with folio numbering, structured blocks, footnotes, and image references.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Parent project ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "folio": {
+          "type": "string",
+          "description": "Page folio label or number (e.g., 1, 73-74, 336).",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "runningHeader": {
+          "type": "string",
+          "description": "Running header printed at the top of the page.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "chapter": {
+          "type": "string",
+          "description": "Chapter or section title.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "images": {
+          "type": "array",
+          "description": "Ordered list of scan image descriptors for this page (max 12)."
+        },
+        "blocks": {
+          "type": "array",
+          "description": "Ordered content blocks (headings, paragraphs, stemma blocks; max 120)."
+        },
+        "footnotes": {
+          "type": "array",
+          "description": "Numbered footnotes for this page (max 120)."
+        },
+        "mentionedNames": {
+          "type": "array",
+          "description": "Indexed historical and scholar names on this page (max 100)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "ai_extracted", "verified"],
+          "description": "Editorial verification status of the page."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": [
+        "ownerId",
+        "projectId",
+        "folio",
+        "runningHeader",
+        "chapter",
+        "images",
+        "blocks",
+        "footnotes",
+        "mentionedNames",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PageImageDoc": {
+      "title": "PageImageDoc",
+      "description": "Compressed scan image payload stored separately to keep BookPage documents lightweight.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Parent project ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "pageId": {
+          "type": "string",
+          "description": "Associated BookPage ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "dataUrl": {
+          "type": "string",
+          "description": "Compressed base64 image data URL (under 850 KB).",
+          "minLength": 1,
+          "maxLength": 850000
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "Image MIME type.",
+          "minLength": 1,
+          "maxLength": 50
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        }
+      },
+      "required": ["ownerId", "projectId", "pageId", "dataUrl", "mimeType", "createdAt"]
+    },
+    "PersonNode": {
+      "title": "PersonNode",
+      "description": "An individual prosopographical entry placed on the genealogical stemma canvas.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Parent project ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "canonicalName": {
+          "type": "string",
+          "description": "Canonical name of the historical figure.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "gens": {
+          "type": "string",
+          "description": "Roman gens or family branch.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "titles": {
+          "type": "string",
+          "description": "Offices, magistracies, and honors.",
+          "minLength": 0,
+          "maxLength": 300
+        },
+        "dates": {
+          "type": "string",
+          "description": "Attested dates or floruit.",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "notes": {
+          "type": "string",
+          "description": "Scholarly prosopographical notes.",
+          "minLength": 0,
+          "maxLength": 2000
+        },
+        "isUncertain": {
+          "type": "boolean",
+          "description": "Whether identity or filiation is conjectural."
+        },
+        "pageRefs": {
+          "type": "array",
+          "description": "Referenced BookPage IDs (max 100)."
+        },
+        "x": {
+          "type": "number",
+          "description": "Canvas X coordinate."
+        },
+        "y": {
+          "type": "number",
+          "description": "Canvas Y coordinate."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": ["ownerId", "projectId", "canonicalName", "isUncertain", "pageRefs", "x", "y", "createdAt", "updatedAt"]
+    },
+    "GenealogyEdge": {
+      "title": "GenealogyEdge",
+      "description": "A typed genealogical link between two PersonNode records.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Parent project ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "sourceId": {
+          "type": "string",
+          "description": "Source PersonNode ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "targetId": {
+          "type": "string",
+          "description": "Target PersonNode ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": [
+            "parent_child_certain",
+            "parent_child_uncertain",
+            "descent_indirect",
+            "marriage",
+            "adoption",
+            "research_hypothesis"
+          ],
+          "description": "Genealogical relationship classification."
+        },
+        "label": {
+          "type": "string",
+          "description": "Optional edge annotation label.",
+          "minLength": 0,
+          "maxLength": 200
+        },
+        "pageId": {
+          "type": "string",
+          "description": "Origin page ID or 'unified'.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": ["ownerId", "projectId", "sourceId", "targetId", "type", "pageId", "createdAt", "updatedAt"]
+    },
+    "RecomposedTree": {
+      "title": "RecomposedTree",
+      "description": "A saved subset of linked PersonNodes forming a reconstructed multi-page genealogical tree.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "projectId": {
+          "type": "string",
+          "description": "Parent project ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Title of the recomposed tree.",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "description": {
+          "type": "string",
+          "description": "Optional scholarly description.",
+          "minLength": 0,
+          "maxLength": 1000
+        },
+        "nodeIds": {
+          "type": "array",
+          "description": "Ordered list of included PersonNode IDs (max 500)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-update timestamp."
+        }
+      },
+      "required": ["ownerId", "projectId", "title", "nodeIds", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/BookProjectMeta" },
+      "description": "Top-level digitized book project owned by a specific authenticated user."
+    },
+    "/users/{userId}/projects/{projectId}/pages/{pageId}": {
+      "schema": { "$ref": "#/entities/BookPage" },
+      "description": "Digitized pages belonging to a user's project."
+    },
+    "/users/{userId}/projects/{projectId}/pageImages/{imageId}": {
+      "schema": { "$ref": "#/entities/PageImageDoc" },
+      "description": "Compressed scan image data URLs referenced by BookPage documents."
+    },
+    "/users/{userId}/projects/{projectId}/persons/{personId}": {
+      "schema": { "$ref": "#/entities/PersonNode" },
+      "description": "Prosopographical person nodes belonging to a user's project."
+    },
+    "/users/{userId}/projects/{projectId}/edges/{edgeId}": {
+      "schema": { "$ref": "#/entities/GenealogyEdge" },
+      "description": "Genealogical edges connecting person nodes within a user's project."
+    },
+    "/users/{userId}/projects/{projectId}/recomposedTrees/{treeId}": {
+      "schema": { "$ref": "#/entities/RecomposedTree" },
+      "description": "Saved recomposed multi-page genealogical trees within a user's project."
+    }
+  }
+}

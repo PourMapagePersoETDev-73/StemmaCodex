@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import { Cloud, CloudOff, LogIn, LogOut } from 'lucide-react';
 import { BookReaderView } from './components/BookReaderView';
 import { SearchIndexView } from './components/SearchIndexView';
 import { StemmaStudioView } from './components/StemmaStudioView';
 import { SummaryExportView } from './components/SummaryExportView';
 import { UploadScanModal } from './components/UploadScanModal';
+import { auth, googleProvider } from './firebase';
 import * as api from './services/api';
 import type { BookPage, BookProject, EdgeType, PersonNode } from './types/book';
 
 type WorkspaceTab = 'reader' | 'stemma' | 'index' | 'summary';
 
 export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
   const [book, setBook] = useState<BookProject | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -21,25 +28,45 @@ export default function App() {
   const [highlightQuery, setHighlightQuery] = useState<string>('');
   const [isUploadOpen, setIsUploadOpen] = useState(false);
 
-  const loadInitialBook = useCallback(async () => {
+  const loadBookData = useCallback(async () => {
     setIsLoading(true);
     setLoadError(null);
     try {
       const data = await api.fetchBook();
       setBook(data);
-      if (data.pages.length > 0 && !data.pages.some((p) => p.id === activePageId)) {
-        setActivePageId(data.pages[0].id);
-      }
+      setActivePageId((prev) =>
+        data.pages.length > 0 && !data.pages.some((p) => p.id === prev) ? data.pages[0].id : prev
+      );
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Impossible de charger l’ouvrage.');
     } finally {
       setIsLoading(false);
     }
-  }, [activePageId]);
+  }, []);
 
   useEffect(() => {
-    loadInitialBook();
-  }, []);
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      api.setCloudUserId(firebaseUser?.uid ?? null);
+      setAuthReady(true);
+      void loadBookData();
+    });
+    return unsubscribe;
+  }, [loadBookData]);
+
+  const handleSignIn = async () => {
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Connexion Google annulée ou bloquée.');
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthError(null);
+    await signOut(auth);
+  };
 
   const handleUploadPage = async (payload: {
     imagesDataUrls: string[];
@@ -157,10 +184,18 @@ export default function App() {
     setBook(updated);
   };
 
+  const handleImportArchive = async (importedBook: BookProject) => {
+    const updated = await api.importBookArchive(importedBook);
+    setBook(updated);
+    if (updated.pages.length > 0) {
+      setActivePageId(updated.pages[0].id);
+    }
+  };
+
   return (
     <div className="min-h-screen flex flex-col bg-[#FBF9F5] text-[#1C1917]">
       {/* Strict 3-Zone Top Bar */}
-      <header className="h-16 border-b border-stone-200 bg-[#FBF9F5] px-6 flex items-center justify-between gap-8 shrink-0">
+      <header className="h-16 border-b border-stone-200 bg-[#FBF9F5] px-4 lg:px-6 flex items-center justify-between gap-4 shrink-0">
         <button
           type="button"
           onClick={() => setActiveTab('reader')}
@@ -196,7 +231,31 @@ export default function App() {
           })}
         </nav>
 
-        <div className="shrink-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          {authReady && (
+            user ? (
+              <button
+                type="button"
+                onClick={handleSignOut}
+                title={`Connecté en tant que ${user.email || 'utilisateur'} — Cliquer pour se déconnecter`}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-[#14532D]/10 text-[#14532D] border border-[#14532D]/25 rounded-md hover:bg-[#14532D]/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Cloud className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Cloud actif</span>
+                <LogOut className="w-3 h-3 opacity-70 ml-0.5" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleSignIn}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white text-stone-800 border border-stone-300 rounded-md hover:border-[#8C2D19] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <LogIn className="w-3.5 h-3.5 text-[#8C2D19]" />
+                <span>Sauvegarde cloud</span>
+              </button>
+            )
+          )}
+
           <button
             type="button"
             onClick={() => setIsUploadOpen(true)}
@@ -207,8 +266,40 @@ export default function App() {
         </div>
       </header>
 
+      {/* Cloud persistence reminder when not signed in */}
+      {authReady && !user && (
+        <div className="bg-amber-50 border-b border-amber-200 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+          <div className="flex items-center gap-2">
+            <CloudOff className="w-4 h-4 text-amber-700 shrink-0" />
+            <span>
+              Mode local uniquement : connectez-vous avec Google pour enregistrer vos pages, corrections et arbres de façon permanente dans le cloud.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleSignIn}
+            className="px-3 py-1 text-xs font-medium bg-[#1C1917] text-white rounded hover:bg-stone-800 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Connexion Google
+          </button>
+        </div>
+      )}
+
+      {authError && (
+        <div className="bg-red-50 border-b border-red-200 px-6 py-2 text-xs text-red-800 flex items-center justify-between">
+          <span>{authError}</span>
+          <button
+            type="button"
+            onClick={() => setAuthError(null)}
+            className="text-red-700 hover:underline cursor-pointer"
+          >
+            Fermer
+          </button>
+        </div>
+      )}
+
       <main className="flex-1 min-h-0">
-        {isLoading ? (
+        {!authReady || isLoading ? (
           <div className="max-w-5xl mx-auto px-6 py-12 space-y-6">
             <div className="h-8 w-72 bg-stone-200/70 rounded animate-pulse" />
             <div className="h-4 w-full bg-stone-200/50 rounded animate-pulse" />
@@ -218,12 +309,12 @@ export default function App() {
         ) : loadError || !book ? (
           <div className="max-w-xl mx-auto px-6 py-20 text-center space-y-4">
             <h2 className="text-2xl font-serif font-semibold text-stone-900">
-              Connexion au serveur interrompue
+              Chargement interrompu
             </h2>
             <p className="text-sm text-stone-600">{loadError || 'Ouvrage indisponible.'}</p>
             <button
               type="button"
-              onClick={loadInitialBook}
+              onClick={loadBookData}
               className="px-4 py-2 text-xs font-medium bg-[#1C1917] text-white rounded-md cursor-pointer"
             >
               Réessayer
@@ -303,6 +394,7 @@ export default function App() {
                   setBook(updated);
                   setActivePageId(updated.pages[0]?.id || 'page-1');
                 }}
+                onImportArchive={handleImportArchive}
                 onOpenPage={(pageId) => {
                   setActivePageId(pageId);
                   setActiveTab('reader');

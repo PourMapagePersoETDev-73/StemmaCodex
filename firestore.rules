@@ -1,0 +1,303 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function parentProjectOwnedAfter(userId, projectId) {
+      return getAfter(/databases/$(database)/documents/users/$(userId)/projects/$(projectId)).data.ownerId == request.auth.uid;
+    }
+
+    function isValidProjectMeta(data, userId) {
+      return data.keys().hasAll(['ownerId', 'title', 'subtitle', 'authorOrSubject', 'seeded', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'subtitle', 'authorOrSubject', 'seeded', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.subtitle is string && data.subtitle.size() <= 300
+        && data.authorOrSubject is string && data.authorOrSubject.size() <= 300
+        && data.seeded is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPage(data, userId, projectId) {
+      return data.keys().hasAll([
+          'ownerId', 'projectId', 'folio', 'runningHeader', 'chapter',
+          'images', 'blocks', 'footnotes', 'mentionedNames', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'projectId', 'folio', 'runningHeader', 'chapter',
+          'images', 'blocks', 'footnotes', 'mentionedNames', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.projectId)
+        && data.projectId == projectId
+        && data.folio is string && data.folio.size() >= 1 && data.folio.size() <= 40
+        && data.runningHeader is string && data.runningHeader.size() <= 200
+        && data.chapter is string && data.chapter.size() <= 300
+        && data.images is list && data.images.size() <= 12
+        && (data.images.size() == 0 || data.images[0] is map)
+        && data.blocks is list && data.blocks.size() <= 120
+        && (data.blocks.size() == 0 || data.blocks[0] is map)
+        && data.footnotes is list && data.footnotes.size() <= 120
+        && (data.footnotes.size() == 0 || data.footnotes[0] is map)
+        && data.mentionedNames is list && data.mentionedNames.size() <= 100
+        && (data.mentionedNames.size() == 0 || (data.mentionedNames[0] is string && data.mentionedNames[0].size() <= 200))
+        && data.status in ['draft', 'ai_extracted', 'verified']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPageImage(data, userId, projectId) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'pageId', 'dataUrl', 'mimeType', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'projectId', 'pageId', 'dataUrl', 'mimeType', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.projectId)
+        && data.projectId == projectId
+        && isValidId(data.pageId)
+        && data.dataUrl is string && data.dataUrl.size() >= 1 && data.dataUrl.size() <= 850000
+        && data.mimeType is string && data.mimeType.size() >= 1 && data.mimeType.size() <= 50
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPerson(data, userId, projectId) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'canonicalName', 'isUncertain', 'pageRefs', 'x', 'y', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'ownerId', 'projectId', 'canonicalName', 'gens', 'titles', 'dates',
+          'notes', 'isUncertain', 'pageRefs', 'x', 'y', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.projectId)
+        && data.projectId == projectId
+        && data.canonicalName is string && data.canonicalName.size() >= 1 && data.canonicalName.size() <= 200
+        && isOptionalString(data, 'gens', 120)
+        && isOptionalString(data, 'titles', 300)
+        && isOptionalString(data, 'dates', 120)
+        && isOptionalString(data, 'notes', 2000)
+        && data.isUncertain is bool
+        && data.pageRefs is list && data.pageRefs.size() <= 100
+        && (data.pageRefs.size() == 0 || (data.pageRefs[0] is string && data.pageRefs[0].size() <= 128))
+        && (data.x is int || data.x is float) && data.x >= -20000 && data.x <= 20000
+        && (data.y is int || data.y is float) && data.y >= -20000 && data.y <= 20000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEdge(data, userId, projectId) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'sourceId', 'targetId', 'type', 'pageId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'projectId', 'sourceId', 'targetId', 'type', 'label', 'pageId', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.projectId)
+        && data.projectId == projectId
+        && isValidId(data.sourceId)
+        && isValidId(data.targetId)
+        && data.sourceId != data.targetId
+        && data.type in [
+          'parent_child_certain',
+          'parent_child_uncertain',
+          'descent_indirect',
+          'marriage',
+          'adoption',
+          'research_hypothesis'
+        ]
+        && isOptionalString(data, 'label', 200)
+        && isValidId(data.pageId)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecomposedTree(data, userId, projectId) {
+      return data.keys().hasAll(['ownerId', 'projectId', 'title', 'nodeIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'projectId', 'title', 'description', 'nodeIds', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.ownerId == request.auth.uid
+        && isValidId(data.projectId)
+        && data.projectId == projectId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && isOptionalString(data, 'description', 1000)
+        && data.nodeIds is list && data.nodeIds.size() <= 500
+        && (data.nodeIds.size() == 0 || (data.nodeIds[0] is string && data.nodeIds[0].size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId}/projects/{projectId} {
+      allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
+      allow list: if isVerified() && isOwner(userId) && isValidId(userId)
+        && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+        && isValidProjectMeta(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+        && isValidProjectMeta(incoming(), userId)
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'authorOrSubject', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subtitle', 'authorOrSubject', 'seeded', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+        && existing().ownerId == request.auth.uid;
+
+      match /pages/{pageId} {
+        allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(pageId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(pageId)
+          && isValidPage(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentProjectOwnedAfter(userId, projectId);
+        allow update: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(pageId)
+          && isValidPage(incoming(), userId, projectId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['folio', 'runningHeader', 'chapter', 'blocks', 'footnotes', 'mentionedNames', 'status', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['images', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['folio', 'runningHeader', 'chapter', 'images', 'blocks', 'footnotes', 'mentionedNames', 'status', 'updatedAt'])
+          );
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(pageId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /pageImages/{imageId} {
+        allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(imageId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(imageId)
+          && isValidPageImage(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && parentProjectOwnedAfter(userId, projectId);
+        allow update: if false;
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(imageId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /persons/{personId} {
+        allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(personId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(personId)
+          && isValidPerson(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentProjectOwnedAfter(userId, projectId);
+        allow update: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(personId)
+          && isValidPerson(incoming(), userId, projectId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['x', 'y', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['pageRefs', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['canonicalName', 'gens', 'titles', 'dates', 'notes', 'isUncertain', 'pageRefs', 'x', 'y', 'updatedAt'])
+          );
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(personId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /edges/{edgeId} {
+        allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(edgeId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(edgeId)
+          && isValidEdge(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentProjectOwnedAfter(userId, projectId);
+        allow update: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(edgeId)
+          && isValidEdge(incoming(), userId, projectId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['type', 'label', 'sourceId', 'targetId', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['sourceId', 'targetId', 'updatedAt'])
+          );
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(edgeId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /recomposedTrees/{treeId} {
+        allow get: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(treeId)
+          && existing().ownerId == request.auth.uid;
+        allow list: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId)
+          && resource.data.ownerId == request.auth.uid;
+        allow create: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(treeId)
+          && isValidRecomposedTree(incoming(), userId, projectId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && parentProjectOwnedAfter(userId, projectId);
+        allow update: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(treeId)
+          && isValidRecomposedTree(incoming(), userId, projectId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().projectId == existing().projectId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'nodeIds', 'updatedAt']);
+        allow delete: if isVerified() && isOwner(userId) && isValidId(userId) && isValidId(projectId) && isValidId(treeId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}
