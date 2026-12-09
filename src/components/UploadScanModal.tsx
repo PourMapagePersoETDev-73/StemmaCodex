@@ -122,7 +122,7 @@ export const UploadScanModal: React.FC<UploadScanModalProps> = ({
               Numériser une page (1 ou plusieurs clichés)
             </h2>
             <p className="text-xs text-stone-600 mt-0.5">
-              Attribuez le numéro de page exact et importez un ou plusieurs clichés si la page a été photographiée en plusieurs morceaux.
+              Indiquez le numéro de page (ex. <span className="font-mono">336</span> ou double page <span className="font-mono">3-4</span>) et importez un ou plusieurs clichés de cette page.
             </p>
           </div>
           <button
@@ -170,10 +170,12 @@ export const UploadScanModal: React.FC<UploadScanModalProps> = ({
                 </label>
                 <input
                   type="text"
+                  lang="fr"
+                  spellCheck={false}
                   required
                   value={folio}
                   onChange={(e) => setFolio(e.target.value)}
-                  placeholder="ex. 336"
+                  placeholder="ex. 336 ou 3-4"
                   className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded font-mono"
                 />
               </div>

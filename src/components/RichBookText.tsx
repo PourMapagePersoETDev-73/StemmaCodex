@@ -7,7 +7,11 @@ interface RichBookTextProps {
   onFootnoteClick?: (fnNumber: number) => void;
 }
 
-function renderHighlightedSegment(segment: string, query?: string, keyPrefix = ''): React.ReactNode {
+function renderHighlightedSegment(
+  segment: string,
+  query?: string,
+  keyPrefix = ''
+): React.ReactNode {
   if (!query || !query.trim()) {
     return segment;
   }
@@ -26,6 +30,48 @@ function renderHighlightedSegment(segment: string, query?: string, keyPrefix = '
       );
     }
     return <React.Fragment key={`${keyPrefix}-t-${i}`}>{part}</React.Fragment>;
+  });
+}
+
+function renderInlineFormatting(
+  segment: string,
+  query?: string,
+  keyPrefix = ''
+): React.ReactNode {
+  const tokenRegex = /(\*\*[^*\n]+\*\*|\*[^*\n]+\*|\^[^^\n\s]{1,12}\^)/g;
+  const tokens = segment.split(tokenRegex);
+
+  return tokens.map((token, idx) => {
+    if (!token) return null;
+    if (token.startsWith('**') && token.endsWith('**') && token.length > 4) {
+      const inner = token.slice(2, -2);
+      return (
+        <strong key={`${keyPrefix}-b-${idx}`} className="font-semibold text-stone-900">
+          {renderHighlightedSegment(inner, query, `${keyPrefix}-b-${idx}`)}
+        </strong>
+      );
+    }
+    if (token.startsWith('*') && token.endsWith('*') && token.length > 2) {
+      const inner = token.slice(1, -1);
+      return (
+        <em key={`${keyPrefix}-i-${idx}`} className="italic">
+          {renderHighlightedSegment(inner, query, `${keyPrefix}-i-${idx}`)}
+        </em>
+      );
+    }
+    if (token.startsWith('^') && token.endsWith('^') && token.length > 2) {
+      const inner = token.slice(1, -1);
+      return (
+        <sup key={`${keyPrefix}-sup-${idx}`} className="text-[0.72em] leading-none align-super">
+          {renderHighlightedSegment(inner, query, `${keyPrefix}-sup-${idx}`)}
+        </sup>
+      );
+    }
+    return (
+      <React.Fragment key={`${keyPrefix}-p-${idx}`}>
+        {renderHighlightedSegment(token, query, `${keyPrefix}-p-${idx}`)}
+      </React.Fragment>
+    );
   });
 }
 
@@ -63,7 +109,7 @@ export const RichBookText: React.FC<RichBookTextProps> = ({
         }
         return (
           <React.Fragment key={`seg-${idx}`}>
-            {renderHighlightedSegment(part, highlightQuery, `s-${idx}`)}
+            {renderInlineFormatting(part, highlightQuery, `s-${idx}`)}
           </React.Fragment>
         );
       })}

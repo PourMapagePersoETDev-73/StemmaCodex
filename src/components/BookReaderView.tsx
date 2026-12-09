@@ -1,16 +1,21 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bold,
   ChevronLeft,
   ChevronRight,
   Columns2,
   Edit3,
+  Eye,
   FileText,
   Image as ImageIcon,
   ImagePlus,
+  Italic,
   Plus,
   RotateCw,
   Save,
   Sparkles,
+  SpellCheck,
+  Superscript,
   Trash2,
   X,
   ZoomIn,
@@ -20,12 +25,13 @@ import type { BookPage, BookProject, ContentBlock, Footnote } from '../types/boo
 import { InlineStemmaPreview } from './InlineStemmaPreview';
 import { RichBookText } from './RichBookText';
 import { resolveAssetUrl } from '../utils/assetUrl';
-import { isStaticMode } from '../services/api';
+import { isStaticMode, proofreadPageDraft } from '../services/api';
 
 interface BookReaderViewProps {
   book: BookProject;
   activePageId: string;
   highlightQuery?: string;
+  serverAiAvailable?: boolean;
   onSelectPage: (pageId: string) => void;
   onAnalyzePage: (pageId: string, replaceStemma: boolean) => Promise<void>;
   onAddImagesToPage: (pageId: string, imagesDataUrls: string[]) => Promise<void>;
@@ -38,10 +44,15 @@ interface BookReaderViewProps {
   onOpenStemmaStudio: (pageId: string, focusPersonId?: string) => void;
 }
 
+type EditorTarget =
+  | { kind: 'block'; index: number }
+  | { kind: 'footnote'; index: number };
+
 export const BookReaderView: React.FC<BookReaderViewProps> = ({
   book,
   activePageId,
   highlightQuery,
+  serverAiAvailable,
   onSelectPage,
   onAnalyzePage,
   onAddImagesToPage,
@@ -73,6 +84,13 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
   const [draftBlocks, setDraftBlocks] = useState<ContentBlock[]>([]);
   const [draftFootnotes, setDraftFootnotes] = useState<Footnote[]>([]);
   const [isSaving, setIsSaving] = useState(false);
+  const [activeTarget, setActiveTarget] = useState<EditorTarget | null>(null);
+  const [showEditPreview, setShowEditPreview] = useState(false);
+  const [isProofreading, setIsProofreading] = useState(false);
+  const [proofreadMessage, setProofreadMessage] = useState<string | null>(null);
+
+  const blockTextareaRefs = useRef<Record<number, HTMLTextAreaElement | null>>({});
+  const footnoteTextareaRefs = useRef<Record<number, HTMLTextAreaElement | null>>({});
 
   useEffect(() => {
     setImageFailed(false);
@@ -82,6 +100,9 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
     setActiveFootnote(null);
     setAnalyzeError(null);
     setIsEditing(false);
+    setShowEditPreview(false);
+    setProofreadMessage(null);
+    setActiveTarget(null);
   }, [activePage?.id]);
 
   if (!activePage) {
@@ -104,9 +125,153 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
     setDraftFolio(activePage.folio);
     setDraftHeader(activePage.runningHeader);
     setDraftChapter(activePage.chapter);
-    setDraftBlocks(structuredClone(activePage.blocks));
+    const clonedBlocks = structuredClone(activePage.blocks);
+    setDraftBlocks(clonedBlocks);
     setDraftFootnotes(structuredClone(activePage.footnotes));
+    const firstEditableIdx = clonedBlocks.findIndex((b) => b.type !== 'stemma');
+    setActiveTarget(firstEditableIdx >= 0 ? { kind: 'block', index: firstEditableIdx } : null);
+    setShowEditPreview(false);
+    setProofreadMessage(null);
     setIsEditing(true);
+  };
+
+  const resolveActiveEditor = (): {
+    target: EditorTarget;
+    el: HTMLTextAreaElement;
+    text: string;
+  } | null => {
+    if (activeTarget?.kind === 'block') {
+      const el = blockTextareaRefs.current[activeTarget.index];
+      const block = draftBlocks[activeTarget.index];
+      if (el && block && block.type !== 'stemma') {
+        return { target: activeTarget, el, text: block.text || '' };
+      }
+    }
+    if (activeTarget?.kind === 'footnote') {
+      const el = footnoteTextareaRefs.current[activeTarget.index];
+      const fn = draftFootnotes[activeTarget.index];
+      if (el && fn) {
+        return { target: activeTarget, el, text: fn.text };
+      }
+    }
+    const fallbackIdx = draftBlocks.findIndex((b) => b.type !== 'stemma');
+    if (fallbackIdx >= 0 && blockTextareaRefs.current[fallbackIdx]) {
+      return {
+        target: { kind: 'block', index: fallbackIdx },
+        el: blockTextareaRefs.current[fallbackIdx]!,
+        text: draftBlocks[fallbackIdx].text || '',
+      };
+    }
+    return null;
+  };
+
+  const applyTextReplacement = (
+    target: EditorTarget,
+    el: HTMLTextAreaElement,
+    nextValue: string,
+    selStart: number,
+    selEnd: number
+  ) => {
+    if (target.kind === 'block') {
+      setDraftBlocks((prev) =>
+        prev.map((b, i) => (i === target.index ? { ...b, text: nextValue } : b))
+      );
+    } else {
+      setDraftFootnotes((prev) =>
+        prev.map((fn, i) => (i === target.index ? { ...fn, text: nextValue } : fn))
+      );
+    }
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(selStart, selEnd);
+    });
+  };
+
+  const wrapSelection = (prefix: string, suffix: string, placeholder: string) => {
+    const active = resolveActiveEditor();
+    if (!active) return;
+    const { target, el, text } = active;
+    const start = el.selectionStart ?? text.length;
+    const end = el.selectionEnd ?? text.length;
+    const selected = text.slice(start, end);
+
+    if (selected && selected.startsWith(prefix) && selected.endsWith(suffix) && selected.length > prefix.length + suffix.length) {
+      const unwrapped = selected.slice(prefix.length, selected.length - suffix.length);
+      const next = text.slice(0, start) + unwrapped + text.slice(end);
+      applyTextReplacement(target, el, next, start, start + unwrapped.length);
+      return;
+    }
+
+    const inner = selected || placeholder;
+    const inserted = `${prefix}${inner}${suffix}`;
+    const next = text.slice(0, start) + inserted + text.slice(end);
+    applyTextReplacement(
+      target,
+      el,
+      next,
+      start + prefix.length,
+      start + prefix.length + inner.length
+    );
+  };
+
+  const insertSnippetAtCursor = (snippet: string, cursorOffsetInside?: number) => {
+    const active = resolveActiveEditor();
+    if (!active) return;
+    const { target, el, text } = active;
+    const start = el.selectionStart ?? text.length;
+    const end = el.selectionEnd ?? text.length;
+    const next = text.slice(0, start) + snippet + text.slice(end);
+    const nextPos = start + (cursorOffsetInside ?? snippet.length);
+    applyTextReplacement(target, el, next, nextPos, nextPos);
+  };
+
+  const insertFootnoteCallout = () => {
+    const active = resolveActiveEditor();
+    if (!active) return;
+    const { target, el, text } = active;
+    const start = el.selectionStart ?? text.length;
+    const end = el.selectionEnd ?? text.length;
+    const selected = text.slice(start, end).trim();
+    const numericMatch = /^(\d+)$/.exec(selected);
+    const maxExisting = draftFootnotes.reduce((max, fn) => Math.max(max, fn.number), 0);
+    const fnNum = numericMatch ? Number(numericMatch[1]) : maxExisting + 1;
+    const marker = `[fn:${fnNum}]`;
+    const next = text.slice(0, start) + marker + text.slice(end);
+    applyTextReplacement(target, el, next, start + marker.length, start + marker.length);
+
+    setDraftFootnotes((prev) => {
+      if (prev.some((f) => f.number === fnNum)) return prev;
+      return [...prev, { number: fnNum, text: '' }].sort((a, b) => a.number - b.number);
+    });
+  };
+
+  const handleProofread = async () => {
+    setIsProofreading(true);
+    setProofreadMessage(null);
+    try {
+      const result = await proofreadPageDraft(draftBlocks, draftFootnotes);
+      setDraftBlocks(result.blocks);
+      setDraftFootnotes(result.footnotes);
+      if (result.usedAi) {
+        setProofreadMessage(
+          result.correctionsCount > 0
+            ? `Correcteur IA (FR) : ${result.correctionsCount} correction(s) appliquée(s).`
+            : 'Correcteur IA (FR) : aucune faute détectée.'
+        );
+      } else {
+        setProofreadMessage(
+          result.correctionsCount > 0
+            ? `Correcteur local (FR) : ${result.correctionsCount} retouche(s) typographique(s) appliquée(s). Le correcteur orthographique du navigateur souligne les mots à vérifier.`
+            : 'Typographie française vérifiée. Le correcteur orthographique du navigateur souligne les éventuelles fautes.'
+        );
+      }
+    } catch (err) {
+      setProofreadMessage(
+        err instanceof Error ? err.message : 'Erreur lors de la correction orthographique.'
+      );
+    } finally {
+      setIsProofreading(false);
+    }
   };
 
   const handleSave = async () => {
@@ -121,6 +286,8 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
         status: 'verified',
       });
       setIsEditing(false);
+      setShowEditPreview(false);
+      setProofreadMessage(null);
     } finally {
       setIsSaving(false);
     }
@@ -174,7 +341,7 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
       (pagePersonIds.has(e.sourceId) && pagePersonIds.has(e.targetId))
   );
 
-  const staticMode = isStaticMode();
+  const staticMode = serverAiAvailable === undefined ? isStaticMode() : !serverAiAvailable;
   const statusLabel =
     activePage.status === 'verified'
       ? 'Vérifié'
@@ -272,7 +439,11 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setIsEditing(false)}
+                onClick={() => {
+                  setIsEditing(false);
+                  setShowEditPreview(false);
+                  setProofreadMessage(null);
+                }}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-md text-stone-600 hover:bg-stone-200/70 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
@@ -476,8 +647,10 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
                     </label>
                     <input
                       type="text"
+                      spellCheck={false}
                       value={draftFolio}
                       onChange={(e) => setDraftFolio(e.target.value)}
+                      placeholder="ex. 336 ou 3-4"
                       className="w-full px-2.5 py-1.5 text-sm bg-white border border-stone-300 rounded font-mono"
                     />
                   </div>
@@ -487,6 +660,8 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
                     </label>
                     <input
                       type="text"
+                      lang="fr"
+                      spellCheck={true}
                       value={draftHeader}
                       onChange={(e) => setDraftHeader(e.target.value)}
                       className="w-full px-2.5 py-1.5 text-sm bg-white border border-stone-300 rounded"
@@ -498,6 +673,8 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
                     </label>
                     <input
                       type="text"
+                      lang="fr"
+                      spellCheck={true}
                       value={draftChapter}
                       onChange={(e) => setDraftChapter(e.target.value)}
                       className="w-full px-2.5 py-1.5 text-sm bg-white border border-stone-300 rounded"
@@ -559,80 +736,249 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
               </div>
             ) : (
               <div className="space-y-4">
-                <p className="text-xs text-stone-500">
-                  Astuce : insérez <code className="font-mono bg-stone-100 px-1">[fn:1]</code> dans un paragraphe pour créer un appel de note cliquable.
-                </p>
-                {draftBlocks.map((block, idx) => (
-                  <div key={`edit-blk-${idx}`} className="p-3 bg-white border border-stone-200 rounded-md space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-stone-600">
-                        {block.type === 'heading'
-                          ? 'Titre de section'
-                          : block.type === 'stemma'
-                            ? 'Arbre généalogique intégré'
-                            : 'Paragraphe'}
-                      </span>
+                {/* Editorial Formatting & French Spellcheck Toolbar */}
+                <div className="sticky top-0 z-10 p-2.5 bg-[#F7F4EE] border border-stone-300 rounded-md shadow-xs space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
-                        onClick={() =>
-                          setDraftBlocks((prev) => prev.filter((_, i) => i !== idx))
-                        }
-                        className="text-xs text-stone-400 hover:text-red-700 cursor-pointer"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => wrapSelection('*', '*', 'italique')}
+                        disabled={showEditPreview}
+                        title="Italique (*mot*)"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-40 cursor-pointer"
                       >
-                        Supprimer
+                        <Italic className="w-3.5 h-3.5" />
+                        <span>Italique</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => wrapSelection('**', '**', 'gras')}
+                        disabled={showEditPreview}
+                        title="Gras (**mot**)"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Bold className="w-3.5 h-3.5" />
+                        <span>Gras</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => wrapSelection('^', '^', 'e')}
+                        disabled={showEditPreview}
+                        title="Exposant (ex. V^e^ → Vᵉ, I^er^ → Iᵉʳ)"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        <Superscript className="w-3.5 h-3.5" />
+                        <span>Exposant Vᵉ</span>
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={insertFootnoteCallout}
+                        disabled={showEditPreview}
+                        title="Insérer un appel de note [fn:N] (sélectionnez un chiffre pour le convertir)"
+                        className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-100 disabled:opacity-40 cursor-pointer"
+                      >
+                        <span className="font-mono text-[11px] text-[#8C2D19] font-semibold">[fn]</span>
+                        <span>Appel de note</span>
                       </button>
                     </div>
-                    {block.type === 'stemma' ? (
-                      <input
-                        type="text"
-                        value={block.stemmaTitle || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setDraftBlocks((prev) =>
-                            prev.map((b, i) => (i === idx ? { ...b, stemmaTitle: val } : b))
-                          );
-                        }}
-                        className="w-full px-2.5 py-1.5 text-sm border border-stone-300 rounded"
-                        placeholder="Titre du stemma"
-                      />
-                    ) : (
-                      <textarea
-                        rows={block.type === 'heading' ? 2 : 5}
-                        value={block.text || ''}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          setDraftBlocks((prev) =>
-                            prev.map((b, i) => (i === idx ? { ...b, text: val } : b))
-                          );
-                        }}
-                        className="w-full px-3 py-2 text-sm font-serif leading-relaxed border border-stone-300 rounded"
-                      />
-                    )}
-                  </div>
-                ))}
 
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraftBlocks((prev) => [...prev, { type: 'paragraph', text: '' }])
-                    }
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Ajouter un paragraphe</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setDraftBlocks((prev) => [...prev, { type: 'heading', text: '' }])
-                    }
-                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Ajouter un titre</span>
-                  </button>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={handleProofread}
+                        disabled={isProofreading}
+                        title="Corriger l’orthographe française et nettoyer la ponctuation OCR"
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-[#1C1917] text-[#FBF9F5] rounded hover:bg-stone-800 disabled:opacity-50 cursor-pointer"
+                      >
+                        <SpellCheck className="w-3.5 h-3.5" />
+                        <span>
+                          {isProofreading ? 'Correction FR…' : 'Corriger orthographe (FR)'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowEditPreview((v) => !v)}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded border cursor-pointer ${
+                          showEditPreview
+                            ? 'bg-[#8C2D19] text-white border-[#8C2D19]'
+                            : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{showEditPreview ? 'Retour édition' : 'Aperçu'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick French & Epigraphic Glyphs */}
+                  {!showEditPreview && (
+                    <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-stone-200/80 text-[11px] text-stone-600">
+                      <span className="mr-1 text-stone-500">Caractères :</span>
+                      {[
+                        { label: 'ᵉ', insert: '^e^', title: 'Exposant e (V^e^)' },
+                        { label: 'ᵉʳ', insert: '^er^', title: 'Exposant er (I^er^)' },
+                        { label: 'œ', insert: 'œ', title: 'Ligature œ' },
+                        { label: 'æ', insert: 'æ', title: 'Ligature æ' },
+                        { label: '°', insert: '°', title: 'Degré / numéro (n°)' },
+                        { label: '†', insert: '†', title: 'Décédé(e)' },
+                        { label: '∞', insert: '∞', title: 'Alliance / mariage' },
+                        { label: '« »', insert: '«  »', offset: 2, title: 'Guillemets français' },
+                      ].map((sym) => (
+                        <button
+                          key={sym.label}
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => insertSnippetAtCursor(sym.insert, sym.offset)}
+                          title={sym.title}
+                          className="px-2 py-0.5 font-serif text-xs bg-white border border-stone-300 rounded hover:bg-stone-100 text-stone-800 cursor-pointer"
+                        >
+                          {sym.label}
+                        </button>
+                      ))}
+                      <span className="ml-auto text-[11px] text-stone-500 hidden sm:inline">
+                        Syntaxes : <code className="font-mono">*italique*</code> ·{' '}
+                        <code className="font-mono">^e^</code> ·{' '}
+                        <code className="font-mono">[fn:1]</code>
+                      </span>
+                    </div>
+                  )}
+
+                  {proofreadMessage && (
+                    <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs bg-white border border-stone-200 rounded text-stone-700">
+                      <span>{proofreadMessage}</span>
+                      <button
+                        type="button"
+                        onClick={() => setProofreadMessage(null)}
+                        className="text-stone-400 hover:text-stone-700 cursor-pointer"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )}
                 </div>
+
+                {showEditPreview ? (
+                  <div className="p-5 bg-white border border-stone-200 rounded-md space-y-5 font-serif text-[18px] leading-[1.75] text-stone-800">
+                    {draftBlocks.map((block, idx) => {
+                      if (block.type === 'heading') {
+                        return (
+                          <h2
+                            key={`prev-blk-${idx}`}
+                            className="text-2xl font-serif font-semibold text-stone-900 pt-1"
+                          >
+                            <RichBookText text={block.text || ''} />
+                          </h2>
+                        );
+                      }
+                      if (block.type === 'stemma') {
+                        return (
+                          <div
+                            key={`prev-blk-${idx}`}
+                            className="px-3 py-2 text-xs font-sans bg-stone-100 border border-stone-200 rounded text-stone-600"
+                          >
+                            Arbre intégré : {block.stemmaTitle || `Stemma — p. ${draftFolio || activePage.folio}`}
+                          </div>
+                        );
+                      }
+                      return (
+                        <p key={`prev-blk-${idx}`} className="text-pretty">
+                          <RichBookText text={block.text || ''} />
+                        </p>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <>
+                    {draftBlocks.map((block, idx) => (
+                      <div key={`edit-blk-${idx}`} className="p-3 bg-white border border-stone-200 rounded-md space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-stone-600">
+                            {block.type === 'heading'
+                              ? 'Titre de section'
+                              : block.type === 'stemma'
+                                ? 'Arbre généalogique intégré'
+                                : 'Paragraphe'}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDraftBlocks((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            className="text-xs text-stone-400 hover:text-red-700 cursor-pointer"
+                          >
+                            Supprimer
+                          </button>
+                        </div>
+                        {block.type === 'stemma' ? (
+                          <input
+                            type="text"
+                            lang="fr"
+                            spellCheck={true}
+                            value={block.stemmaTitle || ''}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDraftBlocks((prev) =>
+                                prev.map((b, i) => (i === idx ? { ...b, stemmaTitle: val } : b))
+                              );
+                            }}
+                            className="w-full px-2.5 py-1.5 text-sm border border-stone-300 rounded"
+                            placeholder="Titre du stemma"
+                          />
+                        ) : (
+                          <textarea
+                            ref={(el) => {
+                              blockTextareaRefs.current[idx] = el;
+                            }}
+                            lang="fr"
+                            spellCheck={true}
+                            rows={block.type === 'heading' ? 2 : 5}
+                            value={block.text || ''}
+                            onFocus={() => setActiveTarget({ kind: 'block', index: idx })}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setDraftBlocks((prev) =>
+                                prev.map((b, i) => (i === idx ? { ...b, text: val } : b))
+                              );
+                            }}
+                            className="w-full px-3 py-2 text-sm font-serif leading-relaxed border border-stone-300 rounded focus:outline-none focus:border-[#8C2D19]"
+                          />
+                        )}
+                      </div>
+                    ))}
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextIndex = draftBlocks.length;
+                          setDraftBlocks((prev) => [...prev, { type: 'paragraph', text: '' }]);
+                          setActiveTarget({ kind: 'block', index: nextIndex });
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Ajouter un paragraphe</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextIndex = draftBlocks.length;
+                          setDraftBlocks((prev) => [...prev, { type: 'heading', text: '' }]);
+                          setActiveTarget({ kind: 'block', index: nextIndex });
+                        }}
+                        className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Ajouter un titre</span>
+                      </button>
+                    </div>
+                  </>
+                )}
               </div>
             )}
 
@@ -666,6 +1012,19 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
                       );
                     })}
                   </ol>
+                ) : showEditPreview ? (
+                  <ol className="space-y-2.5 text-sm leading-relaxed text-stone-700">
+                    {draftFootnotes.map((fn) => (
+                      <li key={`prev-fn-${fn.number}`} className="flex gap-3">
+                        <span className="font-mono tabular-nums text-xs font-semibold text-[#8C2D19] pt-0.5 shrink-0 w-6">
+                          {fn.number}.
+                        </span>
+                        <span className="font-serif text-[15.5px] leading-relaxed">
+                          <RichBookText text={fn.text} />
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
                 ) : (
                   <div className="space-y-2.5">
                     {draftFootnotes.map((fn, idx) => (
@@ -682,15 +1041,21 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
                           className="w-16 px-2 py-1.5 text-xs font-mono border border-stone-300 rounded bg-white"
                         />
                         <textarea
+                          ref={(el) => {
+                            footnoteTextareaRefs.current[idx] = el;
+                          }}
+                          lang="fr"
+                          spellCheck={true}
                           rows={2}
                           value={fn.text}
+                          onFocus={() => setActiveTarget({ kind: 'footnote', index: idx })}
                           onChange={(e) => {
                             const val = e.target.value;
                             setDraftFootnotes((prev) =>
                               prev.map((item, i) => (i === idx ? { ...item, text: val } : item))
                             );
                           }}
-                          className="flex-1 px-2.5 py-1.5 text-xs border border-stone-300 rounded bg-white"
+                          className="flex-1 px-2.5 py-1.5 text-xs font-serif border border-stone-300 rounded bg-white focus:outline-none focus:border-[#8C2D19]"
                         />
                         <button
                           type="button"
@@ -705,12 +1070,14 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
                     ))}
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        const nextIdx = draftFootnotes.length;
                         setDraftFootnotes((prev) => [
                           ...prev,
                           { number: (prev[prev.length - 1]?.number ?? 0) + 1, text: '' },
-                        ])
-                      }
+                        ]);
+                        setActiveTarget({ kind: 'footnote', index: nextIdx });
+                      }}
                       className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
                     >
                       <Plus className="w-3.5 h-3.5" />

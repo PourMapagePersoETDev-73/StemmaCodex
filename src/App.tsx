@@ -29,6 +29,7 @@ export default function App() {
   const [highlightQuery, setHighlightQuery] = useState<string>('');
   const [isUploadOpen, setIsUploadOpen] = useState(false);
   const [isUpdatingApp, setIsUpdatingApp] = useState(false);
+  const [serverAiAvailable, setServerAiAvailable] = useState<boolean | undefined>(undefined);
 
   const loadBookData = useCallback(async () => {
     setIsLoading(true);
@@ -47,6 +48,9 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void api.detectServerCapability(true).then((available) => {
+      setServerAiAvailable(available);
+    });
     const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       api.setCloudUserId(firebaseUser?.uid ?? null);
@@ -349,6 +353,7 @@ export default function App() {
                 book={book}
                 activePageId={activePageId}
                 highlightQuery={highlightQuery}
+                serverAiAvailable={serverAiAvailable}
                 onSelectPage={(id) => {
                   setActivePageId(id);
                   setHighlightQuery('');

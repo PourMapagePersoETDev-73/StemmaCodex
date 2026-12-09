@@ -32,6 +32,7 @@ import {
 import {
   importStaticBook,
   loadStaticBook,
+  proofreadFrenchLocal,
   resetStaticBook,
   runBrowserOcrAndStructure,
   saveStaticBook,
@@ -61,15 +62,17 @@ function uid(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-async function detectServerCapability(): Promise<boolean> {
-  if (serverCapability === 'available') return true;
-  if (serverCapability === 'unavailable') return false;
+export async function detectServerCapability(forceRetry = false): Promise<boolean> {
+  if (serverCapability === 'available' && !forceRetry) return true;
   try {
-    const res = await fetch('/api/book');
+    const res = await fetch('/api/health');
     const contentType = res.headers.get('content-type') || '';
-    if (contentType.includes('application/json')) {
-      serverCapability = 'available';
-      return true;
+    if (res.ok && contentType.includes('application/json')) {
+      const data = (await res.json()) as { ok?: boolean; gemini?: boolean };
+      if (data.ok && data.gemini !== false) {
+        serverCapability = 'available';
+        return true;
+      }
     }
   } catch {
     // static host
@@ -108,7 +111,7 @@ async function analyzeImagesUnified(
   images: Array<{ url: string; label?: string }>,
   folioHint?: string
 ): Promise<ExtractedPagePayload> {
-  const hasServer = await detectServerCapability();
+  const hasServer = await detectServerCapability(serverCapability !== 'available');
   if (hasServer) {
     try {
       const res = await fetch('/api/ai/analyze-images', {
@@ -136,6 +139,34 @@ async function analyzeImagesUnified(
     images.map((i) => i.url),
     folioHint
   );
+}
+
+export async function proofreadPageDraft(
+  blocks: ContentBlock[],
+  footnotes: Footnote[]
+): Promise<{ blocks: ContentBlock[]; footnotes: Footnote[]; correctionsCount: number; usedAi: boolean }> {
+  const hasServer = await detectServerCapability(serverCapability !== 'available');
+  if (hasServer) {
+    try {
+      const res = await fetch('/api/ai/proofread', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ blocks, footnotes }),
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error((data as { error?: string }).error || `Erreur serveur (${res.status})`);
+        }
+        return { ...(data as { blocks: ContentBlock[]; footnotes: Footnote[]; correctionsCount: number }), usedAi: true };
+      }
+    } catch {
+      // fall back to local cleaner below
+    }
+  }
+
+  return { ...proofreadFrenchLocal(blocks, footnotes), usedAi: false };
 }
 
 function applyLocalAiExtraction(

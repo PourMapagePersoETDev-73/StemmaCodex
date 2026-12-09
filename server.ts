@@ -3,7 +3,7 @@ import path from 'node:path';
 import express from 'express';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
-import { analyzeBookPageImages } from './server/geminiService.ts';
+import { analyzeBookPageImages, proofreadFrenchAcademicText } from './server/geminiService.ts';
 import {
   loadBook,
   readPageImageAsBase64,
@@ -141,6 +141,11 @@ app.get('/api/uploads/:filename', (req, res) => {
     return;
   }
   res.sendFile(filePath);
+});
+
+// Lightweight health probe for client capability detection
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, gemini: Boolean(process.env.GEMINI_API_KEY) });
 });
 
 // Get full digitized book project
@@ -394,6 +399,22 @@ app.post('/api/ai/analyze-images', async (req, res) => {
     res.json(extracted);
   } catch (err) {
     const message = err instanceof Error ? err.message : "Erreur lors de l'analyse IA.";
+    res.status(500).json({ error: message });
+  }
+});
+
+// French academic spellcheck & OCR cleanup endpoint
+app.post('/api/ai/proofread', async (req, res) => {
+  try {
+    const { blocks, footnotes } = req.body ?? {};
+    if (!Array.isArray(blocks) || !Array.isArray(footnotes)) {
+      res.status(400).json({ error: 'Blocs et notes requis.' });
+      return;
+    }
+    const result = await proofreadFrenchAcademicText({ blocks, footnotes });
+    res.json(result);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Erreur lors de la correction orthographique.';
     res.status(500).json({ error: message });
   }
 });

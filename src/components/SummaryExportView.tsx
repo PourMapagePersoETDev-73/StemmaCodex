@@ -68,7 +68,11 @@ export const SummaryExportView: React.FC<SummaryExportViewProps> = ({
           lines.push(`### ${blk.text || ''}`);
           lines.push('');
         } else if (blk.type === 'paragraph') {
-          lines.push((blk.text || '').replace(/\[fn:(\d+)\]/g, '^$1'));
+          lines.push(
+            (blk.text || '')
+              .replace(/\[fn:(\d+)\]/g, '<sup>$1</sup>')
+              .replace(/\^([^^\n\s]{1,12})\^/g, '<sup>$1</sup>')
+          );
           lines.push('');
         } else if (blk.type === 'stemma') {
           lines.push(`> **[Arbre généalogique : ${blk.stemmaTitle || 'Stemma'}]**`);

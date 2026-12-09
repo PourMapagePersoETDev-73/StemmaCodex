@@ -66,23 +66,29 @@ export async function analyzeBookPageImages(
   const ai = getAiClient();
   const isMultiShot = images.length > 1;
 
-  const prompt = `Tu es un expert en paléographie, épigraphie, prosopographie romaine/historique et transcription d'ouvrages scientifiques.
+  const prompt = `Tu es un expert en paléographie, épigraphie, prosopographie romaine/historique et transcription d'ouvrages scientifiques français.
 Analyse attentivement ${
     isMultiShot
-      ? `les ${images.length} photographies ci-jointes qui correspondent aux différentes portions d'une MÊME page (ex. haut/bas, gauche/droite ou zones qui se chevauchent). Tu dois les assembler logiquement sans dupliquer les lignes qui se recouvrent, pour reconstituer UNE SEULE page numérique complète`
+      ? `les ${images.length} photographies ci-jointes qui correspondent aux différentes portions d'une MÊME page ou d'une double page (ex. haut/bas, page gauche/droite ou zones qui se chevauchent). Tu dois les assembler logiquement sans dupliquer les lignes qui se recouvrent`
       : 'la photographie de page de livre ci-jointe'
   }${hintFolio ? ` (numéro de page / folio indiqué par l'utilisateur : ${hintFolio})` : ''}.
 
+IMPORTANT — Gestion des doubles pages (ex. "3-4", "73-74", deux pages en vis-à-vis sur un même cliché) :
+- Si la photo ou les photos montrent DEUX pages face à face (page de gauche puis page de droite), transcris d'abord INTEGRALEMENT la page de gauche de haut en bas (en-tête, texte, notes), puis INTEGRALEMENT la page de droite de haut en bas. Ne mélange jamais une ligne de gauche avec une ligne de droite.
+
 Mission :
-1. Reconstitue fidèlement l'intégralité de la page numérique :
-   - folio : numéro de page (${hintFolio ? `utilise "${hintFolio}" si cohérent` : 'ex. "1", "336", "73-74"'}).
+1. Reconstitue fidèlement l'intégralité du texte numérique avec une orthographe française irréprochable :
+   - folio : numéro de page (${hintFolio ? `utilise "${hintFolio}" si cohérent` : 'ex. "1", "3-4", "336", "73-74"'}).
    - runningHeader : titre courant en haut de page (ex. "Les Neratii", "I] INTRODUCTION").
    - chapter : titre de section ou descriptif concis du contenu de la page.
    - blocks : liste ordonnée des blocs constituant la page :
      * "heading" pour un titre de chapitre/section.
-     * "paragraph" pour chaque paragraphe du corps de texte complet (sans troncature). Remplace les appels de note en exposant (ex. 1, 2, ³) par la balise [fn:N] (ex. "trois ou quatre[fn:1]."). Préserve fidèlement les italiques/abréviations latines (cos., praet., sal. pal., PUR, trmcp, mag. eq., c.p., etc.).
+     * "paragraph" pour chaque paragraphe du corps de texte complet (sans troncature).
+       - Remplace les appels de note en exposant (ex. 1, 2, ³) par la balise [fn:N] (ex. "trois ou quatre[fn:1].").
+       - Préserve les exposants ordinaux avec ^...^ (ex. "V^e^ siècle", "I^er^ siècle", "1^re^", "n^o^").
+       - Préserve les mots en italique (mots latins, titres d'ouvrages, *gentes*, *nobilitas*, *nouitas*, *familia*, *stirps*, *cos.*, *praet.*, *sal. pal.*) en les entourant d'astérisques simples *mot*.
      * "stemma" s'il y a un arbre généalogique imprimé à cet endroit de la page (avec un stemmaTitle explicite).
-   - footnotes : liste complète des notes de bas de page numérotées ({ number, text }).
+   - footnotes : liste complète des notes de bas de page numérotées ({ number, text }), en préservant *italique* pour les titres et termes latins et ^...^ pour les exposants.
    - mentionedNames : tous les noms de personnes historiques, familles (gentes) ou auteurs cités dans le texte ou l'arbre.
 
 2. Si la page contient un arbre généalogique (stemma) — même réparti sur plusieurs clichés — extrais TOUS les individus (stemmaNodes) et TOUTES les relations (stemmaEdges) en une structure unifiée :
@@ -226,5 +232,84 @@ Sois extrêmement rigoureux sur les prénoms romains, chiffres romains, symboles
           type: validEdgeTypes.has(edge.type) ? edge.type : 'parent_child_certain',
         }))
       : [],
+  };
+}
+
+export async function proofreadFrenchAcademicText(input: {
+  blocks: Array<{ type: 'heading' | 'paragraph' | 'stemma'; text?: string; stemmaTitle?: string }>;
+  footnotes: Array<{ number: number; text: string }>;
+}): Promise<{
+  blocks: Array<{ type: 'heading' | 'paragraph' | 'stemma'; text?: string; stemmaTitle?: string }>;
+  footnotes: Array<{ number: number; text: string }>;
+  correctionsCount: number;
+}> {
+  const ai = getAiClient();
+  const editableBlocks = input.blocks
+    .map((b, idx) => ({ idx, type: b.type, text: b.text || '' }))
+    .filter((b) => b.type !== 'stemma' && b.text.trim().length > 0);
+
+  const prompt = `Tu es un correcteur typographique et orthographique spécialisé dans l'édition scientifique française (histoire romaine, prosopographie, épigraphie).
+Corrige UNIQUEMENT les fautes d'orthographe, d'accents, de césures de mots mal recollées, de ponctuation et de coquilles OCR dans les blocs et notes ci-dessous.
+
+RÈGLES STRICTES :
+1. Préserve EXACTEMENT les balises [fn:N], les exposants ^...^ (et mets au format ^e^ / ^er^ les ordinaux de siècles évidents comme "Ve siècle" -> "V^e^ siècle", "IVe" -> "IV^e^", "Ier" -> "I^er^"), et les italiques *...* (ne supprime jamais les astérisques ou balises existantes).
+2. Ne modifie PAS les noms propres romains ou modernes, les sigles épigraphiques (PIR², PLRE, FOS, cos., praet., PUR) ni le sens des phrases.
+3. Indique dans correctionsCount le nombre approximatif de corrections effectuées.
+
+Données JSON à corriger :
+${JSON.stringify({ blocks: editableBlocks, footnotes: input.footnotes })}`;
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: prompt,
+    config: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          blocks: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                idx: { type: Type.INTEGER },
+                text: { type: Type.STRING },
+              },
+              required: ['idx', 'text'],
+            },
+          },
+          footnotes: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                number: { type: Type.INTEGER },
+                text: { type: Type.STRING },
+              },
+              required: ['number', 'text'],
+            },
+          },
+          correctionsCount: { type: Type.INTEGER },
+        },
+        required: ['blocks', 'footnotes', 'correctionsCount'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+    blocks?: Array<{ idx: number; text: string }>;
+    footnotes?: Array<{ number: number; text: string }>;
+    correctionsCount?: number;
+  };
+
+  const blockMap = new Map((parsed.blocks ?? []).map((b) => [b.idx, b.text]));
+  const mergedBlocks = input.blocks.map((blk, idx) =>
+    blockMap.has(idx) ? { ...blk, text: blockMap.get(idx)! } : blk
+  );
+
+  return {
+    blocks: mergedBlocks,
+    footnotes: Array.isArray(parsed.footnotes) ? parsed.footnotes : input.footnotes,
+    correctionsCount: Number(parsed.correctionsCount) || 0,
   };
 }
