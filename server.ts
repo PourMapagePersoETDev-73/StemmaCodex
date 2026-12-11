@@ -66,6 +66,10 @@ function applyExtractionToPage(
       );
     }
 
+    const isDenseTree = extracted.stemmaNodes.length > 16;
+    const spanX = isDenseTree ? 1550 : 1100;
+    const spanY = isDenseTree ? 1320 : 700;
+
     const localToGlobalId = new Map<string, string>();
     const newPersons: PersonNode[] = extracted.stemmaNodes.map((node, idx) => {
       const id = `p-${crypto.randomBytes(4).toString('hex')}`;
@@ -80,11 +84,11 @@ function applyExtractionToPage(
         isUncertain: Boolean(node.isUncertain),
         pageRefs: [page.id],
         x: Math.round(
-          ((Number.isFinite(node.xPercent) ? node.xPercent : (idx % 4) * 25 + 12) / 100) * 1100 + 80
+          ((Number.isFinite(node.xPercent) ? node.xPercent : (idx % 4) * 25 + 12) / 100) * spanX + 80
         ),
         y: Math.round(
           ((Number.isFinite(node.yPercent) ? node.yPercent : Math.floor(idx / 4) * 25 + 12) / 100) *
-            700 +
+            spanY +
             60
         ),
       };

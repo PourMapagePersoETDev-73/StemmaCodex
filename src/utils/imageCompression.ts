@@ -1,4 +1,4 @@
-const MAX_DATA_URL_LENGTH = 760_000;
+const MAX_DATA_URL_LENGTH = 840_000;
 
 export async function compressScanDataUrl(dataUrl: string): Promise<string> {
   if (!dataUrl.startsWith('data:image/')) {
@@ -9,9 +9,10 @@ export async function compressScanDataUrl(dataUrl: string): Promise<string> {
     const img = new Image();
     img.onload = () => {
       const steps = [
-        { maxDim: 1800, quality: 0.82 },
-        { maxDim: 1600, quality: 0.74 },
-        { maxDim: 1400, quality: 0.65 },
+        { maxDim: 2200, quality: 0.85 },
+        { maxDim: 1950, quality: 0.8 },
+        { maxDim: 1700, quality: 0.72 },
+        { maxDim: 1400, quality: 0.64 },
         { maxDim: 1150, quality: 0.56 },
       ];
 

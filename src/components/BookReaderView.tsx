@@ -33,7 +33,7 @@ interface BookReaderViewProps {
   highlightQuery?: string;
   serverAiAvailable?: boolean;
   onSelectPage: (pageId: string) => void;
-  onAnalyzePage: (pageId: string, replaceStemma: boolean) => Promise<void>;
+  onAnalyzePage: (pageId: string, replaceStemma: boolean, rotationDeg?: number) => Promise<void>;
   onAddImagesToPage: (pageId: string, imagesDataUrls: string[]) => Promise<void>;
   onDeletePageImage: (pageId: string, imageId: string) => Promise<void>;
   onSavePage: (
@@ -297,8 +297,8 @@ export const BookReaderView: React.FC<BookReaderViewProps> = ({
     setIsAnalyzing(true);
     setAnalyzeError(null);
     try {
-      const hasExistingStemma = book.persons.some((p) => p.pageRefs.includes(activePage.id));
-      await onAnalyzePage(activePage.id, !hasExistingStemma);
+      const shouldReplaceStemma = pagePersons.length <= 2 || activePage.status !== 'verified';
+      await onAnalyzePage(activePage.id, shouldReplaceStemma, rotation);
     } catch (err) {
       setAnalyzeError(err instanceof Error ? err.message : "Échec de l'analyse IA.");
     } finally {

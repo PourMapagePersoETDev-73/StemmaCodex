@@ -109,7 +109,8 @@ interface ExtractedPagePayload {
 
 async function analyzeImagesUnified(
   images: Array<{ url: string; label?: string }>,
-  folioHint?: string
+  folioHint?: string,
+  rotationDeg = 0
 ): Promise<ExtractedPagePayload> {
   const hasServer = await detectServerCapability(serverCapability !== 'available');
   if (hasServer) {
@@ -137,7 +138,8 @@ async function analyzeImagesUnified(
 
   return runBrowserOcrAndStructure(
     images.map((i) => i.url),
-    folioHint
+    folioHint,
+    rotationDeg
   );
 }
 
@@ -205,6 +207,10 @@ function applyLocalAiExtraction(
       );
     }
 
+    const isDenseTree = extracted.stemmaNodes.length > 16;
+    const spanX = isDenseTree ? 1550 : 1100;
+    const spanY = isDenseTree ? 1320 : 700;
+
     const localToGlobalId = new Map<string, string>();
     const newPersons: PersonNode[] = extracted.stemmaNodes.map((node, idx) => {
       const id = uid('p');
@@ -219,12 +225,12 @@ function applyLocalAiExtraction(
         isUncertain: Boolean(node.isUncertain),
         pageRefs: [page.id],
         x: Math.round(
-          ((Number.isFinite(node.xPercent) ? node.xPercent : (idx % 4) * 25 + 12) / 100) * 1100 +
+          ((Number.isFinite(node.xPercent) ? node.xPercent : (idx % 4) * 25 + 12) / 100) * spanX +
             80
         ),
         y: Math.round(
           ((Number.isFinite(node.yPercent) ? node.yPercent : Math.floor(idx / 4) * 25 + 12) / 100) *
-            700 +
+            spanY +
             60
         ),
       };
@@ -386,8 +392,13 @@ export async function uploadPageScan(payload: {
     await saveNewOrUpdatedFirestorePage(cloudUserId, page, isNew, preparedImages);
 
     if (payload.runAi) {
+      const priorCount = payload.targetPageId ? page.images.length - preparedImages.length : 0;
+      const ocrInputs = page.images.map((img, idx) => ({
+        url: idx >= priorCount ? payload.imagesDataUrls[idx - priorCount] || img.url : img.url,
+        label: img.label,
+      }));
       const extracted = await analyzeImagesUnified(
-        page.images.map((i) => ({ url: i.url, label: i.label })),
+        ocrInputs,
         payload.folio?.trim() || page.folio
       );
       await applyAiExtractionToFirestore(
@@ -446,8 +457,13 @@ export async function uploadPageScan(payload: {
   }
 
   if (payload.runAi) {
+    const priorCount = payload.targetPageId ? page.images.length - savedImages.length : 0;
+    const ocrInputs = page.images.map((img, idx) => ({
+      url: idx >= priorCount ? payload.imagesDataUrls[idx - priorCount] || img.url : img.url,
+      label: img.label,
+    }));
     const extracted = await analyzeImagesUnified(
-      page.images.map((i) => ({ url: i.url, label: i.label })),
+      ocrInputs,
       payload.folio?.trim() || page.folio
     );
     applyLocalAiExtraction(
@@ -534,7 +550,8 @@ export async function deletePageImage(
 
 export async function analyzePageWithAi(
   pageId: string,
-  replaceStemma = false
+  replaceStemma = false,
+  rotationDeg = 0
 ): Promise<{ book: BookProject; page: BookPage }> {
   if (cloudUserId) {
     const book = await fetchFirestoreBook(cloudUserId);
@@ -542,7 +559,8 @@ export async function analyzePageWithAi(
     if (!page) throw new Error('Page introuvable.');
     const extracted = await analyzeImagesUnified(
       page.images.map((i) => ({ url: i.url, label: i.label })),
-      page.folio
+      page.folio,
+      rotationDeg
     );
     await applyAiExtractionToFirestore(cloudUserId, book, page, extracted, replaceStemma, page.folio);
     const updatedBook = await fetchFirestoreBook(cloudUserId);
@@ -558,7 +576,8 @@ export async function analyzePageWithAi(
 
   const extracted = await analyzeImagesUnified(
     page.images.map((i) => ({ url: i.url, label: i.label })),
-    page.folio
+    page.folio,
+    rotationDeg
   );
 
   applyLocalAiExtraction(book, page, extracted, replaceStemma, page.folio);

@@ -221,7 +221,7 @@ function parseOcrTextToBookStructure(
       }
     }
 
-    if (!inFootnotes && i > lines.length * 0.45 && /^\d{1,2}[.)]?\s+[A-ZÉÈÀÂÊÎÔÛÇ«(]/.test(line)) {
+    if (!inFootnotes && i > lines.length * 0.52 && /^\d{1,2}[.)]?\s+[A-ZÉÈÀÂÊÎÔÛÇ«("'*]/.test(line)) {
       inFootnotes = true;
     }
 
@@ -239,6 +239,7 @@ function parseOcrTextToBookStructure(
 
   let currentPara = '';
   for (const line of bodyLines) {
+    if (/^[^a-zA-Z0-9À-ÿ]+$/.test(line)) continue;
     if (!currentPara) {
       currentPara = line;
     } else {
@@ -263,7 +264,7 @@ function parseOcrTextToBookStructure(
         number: Number(fnMatch[1]),
         text: fnMatch[2].trim(),
       });
-    } else if (footnotes.length > 0) {
+    } else if (footnotes.length > 0 && !/^[^a-zA-Z0-9À-ÿ]+$/.test(line)) {
       footnotes[footnotes.length - 1].text += ' ' + line;
     }
   }
@@ -296,9 +297,100 @@ function parseOcrTextToBookStructure(
   };
 }
 
+function preprocessCanvasForOcr(canvas: HTMLCanvasElement): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  if (w < 10 || h < 10) return;
+
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const data = imgData.data;
+  const total = w * h;
+  const gray = new Uint8Array(total);
+  const stride = w + 1;
+  const integral = new Float64Array(stride * (h + 1));
+
+  for (let y = 0; y < h; y++) {
+    let rowSum = 0;
+    const rowOff = y * w;
+    const intRow = (y + 1) * stride;
+    const prevRow = y * stride;
+    for (let x = 0; x < w; x++) {
+      const p = (rowOff + x) * 4;
+      const lum = Math.round(0.299 * data[p] + 0.587 * data[p + 1] + 0.114 * data[p + 2]);
+      gray[rowOff + x] = lum;
+      rowSum += lum;
+      integral[intRow + x + 1] = integral[prevRow + x + 1] + rowSum;
+    }
+  }
+
+  const radius = Math.max(22, Math.min(64, Math.round(Math.min(w, h) * 0.03)));
+  const norm = new Uint8Array(total);
+
+  for (let y = 0; y < h; y++) {
+    const y0 = y > radius ? y - radius : 0;
+    const y1 = y + radius < h ? y + radius : h - 1;
+    const intY0 = y0 * stride;
+    const intY1 = (y1 + 1) * stride;
+    const rowOff = y * w;
+
+    for (let x = 0; x < w; x++) {
+      const x0 = x > radius ? x - radius : 0;
+      const x1 = x + radius < w ? x + radius : w - 1;
+      const area = (x1 - x0 + 1) * (y1 - y0 + 1);
+      const sum =
+        integral[intY1 + x1 + 1] -
+        integral[intY0 + x1 + 1] -
+        integral[intY1 + x0] +
+        integral[intY0 + x0];
+      const localMean = sum / area;
+      const lum = gray[rowOff + x];
+
+      if (localMean < 26) {
+        norm[rowOff + x] = 255;
+        continue;
+      }
+
+      const ratio = lum / localMean;
+      if (ratio >= 0.94) {
+        norm[rowOff + x] = 255;
+      } else if (ratio <= 0.62) {
+        norm[rowOff + x] = 0;
+      } else {
+        const t = (ratio - 0.62) / 0.32;
+        norm[rowOff + x] = Math.round(Math.pow(t, 1.18) * 255);
+      }
+    }
+  }
+
+  // Light 3x3 sharpening pass to crisp letter edges for LSTM OCR
+  for (let y = 0; y < h; y++) {
+    const ym1 = y > 0 ? y - 1 : 0;
+    const yp1 = y + 1 < h ? y + 1 : h - 1;
+    for (let x = 0; x < w; x++) {
+      const xm1 = x > 0 ? x - 1 : 0;
+      const xp1 = x + 1 < w ? x + 1 : w - 1;
+      const idx = y * w + x;
+      const val =
+        norm[idx] * 1.4 -
+        0.1 * (norm[ym1 * w + x] + norm[yp1 * w + x] + norm[y * w + xm1] + norm[y * w + xp1]);
+      const clamped = val < 0 ? 0 : val > 255 ? 255 : Math.round(val);
+      const p = idx * 4;
+      data[p] = clamped;
+      data[p + 1] = clamped;
+      data[p + 2] = clamped;
+      data[p + 3] = 255;
+    }
+  }
+
+  ctx.putImageData(imgData, 0, 0);
+}
+
 async function prepareOcrCanvases(
   imageUrl: string,
-  hintFolio?: string
+  hintFolio?: string,
+  rotationDeg = 0
 ): Promise<HTMLCanvasElement[]> {
   const img = await new Promise<HTMLImageElement>((resolve, reject) => {
     const el = new Image();
@@ -308,21 +400,46 @@ async function prepareOcrCanvases(
     el.src = imageUrl;
   });
 
+  const normalizedRot = ((rotationDeg % 360) + 360) % 360;
+  let sourceCanvas: HTMLCanvasElement | HTMLImageElement = img;
+  let srcWidth = img.width;
+  let srcHeight = img.height;
+
+  if (normalizedRot !== 0) {
+    const rotCanvas = document.createElement('canvas');
+    const swap = normalizedRot === 90 || normalizedRot === 270;
+    rotCanvas.width = swap ? img.height : img.width;
+    rotCanvas.height = swap ? img.width : img.height;
+    const rCtx = rotCanvas.getContext('2d');
+    if (rCtx) {
+      rCtx.translate(rotCanvas.width / 2, rotCanvas.height / 2);
+      rCtx.rotate((normalizedRot * Math.PI) / 180);
+      rCtx.drawImage(img, -img.width / 2, -img.height / 2);
+      sourceCanvas = rotCanvas;
+      srcWidth = rotCanvas.width;
+      srcHeight = rotCanvas.height;
+    }
+  }
+
   const isDoublePageSpread =
     Boolean(hintFolio && /^\d+\s*[-/]\s*\d+$/.test(hintFolio.trim())) ||
-    img.width > img.height * 1.18;
+    srcWidth > srcHeight * 1.18;
 
   const regions = isDoublePageSpread
     ? [
-        { sx: 0, sy: 0, sw: Math.round(img.width * 0.515), sh: img.height },
-        { sx: Math.round(img.width * 0.485), sy: 0, sw: Math.round(img.width * 0.515), sh: img.height },
+        { sx: 0, sy: 0, sw: Math.round(srcWidth * 0.515), sh: srcHeight },
+        { sx: Math.round(srcWidth * 0.485), sy: 0, sw: Math.round(srcWidth * 0.515), sh: srcHeight },
       ]
-    : [{ sx: 0, sy: 0, sw: img.width, sh: img.height }];
+    : [{ sx: 0, sy: 0, sw: srcWidth, sh: srcHeight }];
 
   return regions.map((region) => {
-    const targetScale = Math.max(1, Math.min(2, 1800 / Math.max(region.sw, region.sh)));
-    const w = Math.round(region.sw * targetScale);
-    const h = Math.round(region.sh * targetScale);
+    let targetScale = Math.max(1, Math.min(2.6, 2400 / Math.max(region.sw, region.sh)));
+    const maxPixels = 6_200_000;
+    if (region.sw * targetScale * (region.sh * targetScale) > maxPixels) {
+      targetScale = Math.sqrt(maxPixels / (region.sw * region.sh));
+    }
+    const w = Math.max(1, Math.round(region.sw * targetScale));
+    const h = Math.max(1, Math.round(region.sh * targetScale));
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
@@ -330,17 +447,24 @@ async function prepareOcrCanvases(
     if (ctx) {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, w, h);
-      ctx.filter = 'grayscale(1) contrast(1.45) brightness(1.06)';
-      ctx.drawImage(img, region.sx, region.sy, region.sw, region.sh, 0, 0, w, h);
-      ctx.filter = 'none';
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(sourceCanvas, region.sx, region.sy, region.sw, region.sh, 0, 0, w, h);
+      preprocessCanvasForOcr(canvas);
     }
     return canvas;
   });
 }
 
+function countReadableWords(text: string): number {
+  const matches = text.match(/[a-zA-ZÀ-ÿ]{2,}/g);
+  return matches ? matches.length : 0;
+}
+
 export async function runBrowserOcrAndStructure(
   imageUrls: string[],
-  hintFolio?: string
+  hintFolio?: string,
+  rotationDeg = 0
 ): Promise<{
   folio: string;
   runningHeader: string;
@@ -353,7 +477,8 @@ export async function runBrowserOcrAndStructure(
   const worker = await createWorker('fra');
   try {
     await worker.setParameters({
-      tessedit_pageseg_mode: PSM.AUTO,
+      tessedit_pageseg_mode: PSM.SINGLE_COLUMN,
+      user_defined_dpi: '300',
       preserve_interword_spaces: '1',
     });
 
@@ -361,11 +486,29 @@ export async function runBrowserOcrAndStructure(
     for (const url of imageUrls) {
       const resolved = resolveAssetUrl(url);
       try {
-        const canvases = await prepareOcrCanvases(resolved, hintFolio);
+        const canvases = await prepareOcrCanvases(resolved, hintFolio, rotationDeg);
         for (const canvas of canvases) {
-          const result = await worker.recognize(canvas);
-          if (result.data?.text) {
-            textChunks.push(result.data.text);
+          const primary = await worker.recognize(canvas);
+          let bestText = primary.data?.text || '';
+          const primaryWords = countReadableWords(bestText);
+          const primaryConf = primary.data?.confidence ?? 0;
+
+          if (primaryWords < 45 || primaryConf < 52) {
+            await worker.setParameters({ tessedit_pageseg_mode: PSM.AUTO });
+            const fallback = await worker.recognize(canvas);
+            const fallbackText = fallback.data?.text || '';
+            const fallbackWords = countReadableWords(fallbackText);
+            const fallbackConf = fallback.data?.confidence ?? 0;
+            const primaryScore = primaryWords * (0.5 + primaryConf / 200);
+            const fallbackScore = fallbackWords * (0.5 + fallbackConf / 200);
+            if (fallbackScore > primaryScore) {
+              bestText = fallbackText;
+            }
+            await worker.setParameters({ tessedit_pageseg_mode: PSM.SINGLE_COLUMN });
+          }
+
+          if (bestText.trim()) {
+            textChunks.push(bestText);
           }
         }
       } catch {

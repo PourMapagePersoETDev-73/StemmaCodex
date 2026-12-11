@@ -18,6 +18,61 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
+function isTransientOverloadError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    msg.includes('503') ||
+    msg.includes('UNAVAILABLE') ||
+    msg.includes('high demand') ||
+    msg.includes('429') ||
+    msg.includes('RESOURCE_EXHAUSTED') ||
+    msg.includes('overloaded')
+  );
+}
+
+function formatGeminiError(err: unknown): Error {
+  const raw = err instanceof Error ? err.message : String(err ?? 'Erreur IA inconnue.');
+  if (isTransientOverloadError(err)) {
+    return new Error(
+      'Les serveurs IA Gemini sont temporairement surchargés (503). Réessayez dans quelques secondes.'
+    );
+  }
+  if (raw.includes('403') || raw.includes('PERMISSION_DENIED') || raw.includes('API_KEY_INVALID')) {
+    return new Error(
+      'Clé API Gemini invalide ou refusée. Vérifiez la clé dans Settings > Secrets.'
+    );
+  }
+  return new Error(raw);
+}
+
+async function generateContentResilient(
+  ai: GoogleGenAI,
+  request: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>
+) {
+  const models = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+  let lastError: unknown;
+
+  for (const model of models) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        return await ai.models.generateContent({
+          model,
+          ...request,
+        });
+      } catch (err) {
+        lastError = err;
+        if (!isTransientOverloadError(err)) {
+          throw formatGeminiError(err);
+        }
+        const delayMs = attempt === 0 ? 1100 : 1800;
+        await new Promise((r) => setTimeout(r, delayMs));
+      }
+    }
+  }
+
+  throw formatGeminiError(lastError);
+}
+
 export interface ExtractedStemmaNode {
   localId: string;
   canonicalName: string;
@@ -91,17 +146,19 @@ Mission :
    - footnotes : liste complète des notes de bas de page numérotées ({ number, text }), en préservant *italique* pour les titres et termes latins et ^...^ pour les exposants.
    - mentionedNames : tous les noms de personnes historiques, familles (gentes) ou auteurs cités dans le texte ou l'arbre.
 
-2. Si la page contient un arbre généalogique (stemma) — même réparti sur plusieurs clichés — extrais TOUS les individus (stemmaNodes) et TOUTES les relations (stemmaEdges) en une structure unifiée :
+2. Si la page contient un arbre généalogique (stemma / tableau généalogique) — même très dense (30 à 70 individus) ou réparti sur plusieurs clichés — extrais TOUS les individus (stemmaNodes) et TOUTES les relations (stemmaEdges) en une structure unifiée :
+   - RÈGLE IMPORTANTE POUR LES PLANCHES GÉNÉALOGIQUES : Ne mets JAMAIS les cases de l'arbre dans \`footnotes\` ni dans le corps de texte. \`footnotes\` ne doit contenir que d'éventuelles vraies notes numérotées imprimées en bas de page hors du schéma. Pour une planche purement généalogique, utilise un bloc \`heading\` (titre de la planche), un bloc \`stemma\`, et un court bloc \`paragraph\` descriptif si une légende est imprimée.
+   - Parcours le schéma ligne par ligne de haut en bas (des ancêtres aux descendants) et de gauche à droite pour n'oublier AUCUNE case visible, même partielle sur les bords. Fusionne les doublons si deux clichés se chevauchent.
    - Pour chaque individu :
      * localId : identifiant court unique dans cette page (ex. "n1", "n2").
-     * canonicalName : nom complet tel qu'imprimé (ex. "T. POMPONIUS PROCULUS VITRASIUS POLLIO", "(CAECILIA)").
+     * canonicalName : nom complet tel qu'imprimé (ex. "M. IUNIUS M.f. L.n. BRUTUS", "(CAECILIA)").
      * gens : famille / gentilice principal si identifiable.
-     * titles : magistratures, prêtrises, fonctions (ex. "cos. II 176", "pont. Vesta, PUR 357-9").
-     * dates : dates de naissance/mort ou siècle (ex. "°290, † ap. 248").
-     * notes : précisions complémentaires (ex. "mère de Caton", "ép. M. Aemilius Lepidus", "chrétienne").
+     * titles : magistratures, prêtrises, fonctions (ex. "cos. II 176", "tr. pl. 195, pr. 191, cos. 178").
+     * dates : dates de naissance/mort ou siècle (ex. "°220/215, † ap. 194").
+     * notes : précisions complémentaires (ex. "ép. C. Claudius Marcellus", "adopté").
      * isUncertain : true si le nom est entre parenthèses ou suivi de "?".
-     * xPercent : position horizontale relative dans l'arbre (0 à 100).
-     * yPercent : position verticale relative dans l'arbre (0 à 100, les générations anciennes en haut).
+     * xPercent : position horizontale relative dans l'arbre (3 à 97).
+     * yPercent : position verticale relative dans l'arbre (4 à 96, les générations anciennes en haut).
    - Pour chaque lien généalogique (stemmaEdges) :
      * "parent_child_certain" : trait plein vertical/horizontal reliant un parent à son enfant.
      * "parent_child_uncertain" : ligne en tirets (- - -) indiquant une filiation probable ou hypothétique.
@@ -110,7 +167,7 @@ Mission :
      * "adoption" : filiation adoptive.
      * label : précision éventuelle ("∞", "ép. 1)", etc.).
 
-Sois extrêmement rigoureux sur les prénoms romains, chiffres romains, symboles (° pour naissance, † pour décès, ∞ pour mariage) et la fidélité des liens généalogiques.`;
+Sois extrêmement rigoureux sur les prénoms romains (M., L., C., Cn., Q., P., T., Dec., Sp.), chiffres romains, symboles (° pour naissance, † pour décès, ∞ pour mariage) et la fidélité des liens généalogiques.`;
 
   const parts = [
     ...images.map((img) => ({
@@ -122,8 +179,7 @@ Sois extrêmement rigoureux sur les prénoms romains, chiffres romains, symboles
     { text: prompt },
   ];
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const response = await generateContentResilient(ai, {
     contents: { parts },
     config: {
       responseMimeType: 'application/json',
@@ -259,8 +315,7 @@ RÈGLES STRICTES :
 Données JSON à corriger :
 ${JSON.stringify({ blocks: editableBlocks, footnotes: input.footnotes })}`;
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
+  const response = await generateContentResilient(ai, {
     contents: prompt,
     config: {
       responseMimeType: 'application/json',

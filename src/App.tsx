@@ -87,8 +87,8 @@ export default function App() {
     setActiveTab('reader');
   };
 
-  const handleAnalyzePage = async (pageId: string, replaceStemma: boolean) => {
-    const { book: updated } = await api.analyzePageWithAi(pageId, replaceStemma);
+  const handleAnalyzePage = async (pageId: string, replaceStemma: boolean, rotationDeg = 0) => {
+    const { book: updated } = await api.analyzePageWithAi(pageId, replaceStemma, rotationDeg);
     setBook(updated);
   };
 
