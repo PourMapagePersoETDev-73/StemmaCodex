@@ -1,6 +1,7 @@
 import React, { useMemo } from 'react';
 import { GitFork, ArrowUpRight } from 'lucide-react';
 import type { GenealogyEdge, PersonNode } from '../types/book';
+import { SvgSuperscriptTspans } from './SuperscriptText';
 
 interface InlineStemmaPreviewProps {
   title: string;
@@ -87,6 +88,28 @@ export const InlineStemmaPreview: React.FC<InlineStemmaPreviewProps> = ({
               >
                 <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#8C2D19" />
               </marker>
+              <marker
+                id="inline-arrow-hypothesis"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#14532D" />
+              </marker>
+              <marker
+                id="inline-arrow-adoption"
+                viewBox="0 0 10 10"
+                refX="8"
+                refY="5"
+                markerWidth="6"
+                markerHeight="6"
+                orient="auto-start-reverse"
+              >
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1E3A8A" />
+              </marker>
             </defs>
 
             {edges.map((edge) => {
@@ -97,6 +120,8 @@ export const InlineStemmaPreview: React.FC<InlineStemmaPreviewProps> = ({
               const isMarriage = edge.type === 'marriage';
               const isUncertain = edge.type === 'parent_child_uncertain';
               const isIndirect = edge.type === 'descent_indirect';
+              const isAdoption = edge.type === 'adoption';
+              const isHypothesis = edge.type === 'research_hypothesis';
 
               const sx = s.x + 85;
               const sy = s.y + 24;
@@ -139,67 +164,120 @@ export const InlineStemmaPreview: React.FC<InlineStemmaPreviewProps> = ({
                 );
               }
 
+              const midX = (sx + tx) / 2;
               const midY = (sy + ty) / 2;
-              const pathD = isIndirect
-                ? `M ${sx} ${sy + 18} L ${tx} ${ty - 20}`
-                : `M ${sx} ${sy + 18} L ${sx} ${midY} L ${tx} ${midY} L ${tx} ${ty - 18}`;
+              const pathD =
+                isIndirect || isHypothesis || isAdoption
+                  ? `M ${sx} ${sy + 18} L ${tx} ${ty - 21}`
+                  : `M ${sx} ${sy + 18} L ${sx} ${midY} L ${tx} ${midY} L ${tx} ${ty - 18}`;
+
+              const stroke = isHypothesis
+                ? '#14532D'
+                : isAdoption
+                  ? '#1E3A8A'
+                  : isIndirect
+                    ? '#8C2D19'
+                    : isUncertain
+                      ? '#78716C'
+                      : '#292524';
+
+              const dash = isHypothesis
+                ? '5 4'
+                : isUncertain
+                  ? '5 4'
+                  : isIndirect
+                    ? '3 4'
+                    : isAdoption
+                      ? '9 3 2 3'
+                      : undefined;
+
+              const markerEnd = isHypothesis
+                ? 'url(#inline-arrow-hypothesis)'
+                : isAdoption
+                  ? 'url(#inline-arrow-adoption)'
+                  : isIndirect
+                    ? 'url(#inline-arrow)'
+                    : undefined;
 
               return (
-                <path
-                  key={edge.id}
-                  d={pathD}
-                  fill="none"
-                  stroke={isIndirect ? '#8C2D19' : isUncertain ? '#78716C' : '#292524'}
-                  strokeWidth={isIndirect ? 1.6 : 1.4}
-                  strokeDasharray={isIndirect ? '3 4' : isUncertain ? '6 4' : undefined}
-                  markerEnd={isIndirect ? 'url(#inline-arrow)' : undefined}
-                />
+                <g key={edge.id}>
+                  <path
+                    d={pathD}
+                    fill="none"
+                    stroke={stroke}
+                    strokeWidth={isIndirect || isAdoption || isHypothesis ? 1.6 : 1.4}
+                    strokeDasharray={dash}
+                    markerEnd={markerEnd}
+                  />
+                  {isAdoption && (
+                    <g transform={`translate(${midX}, ${midY})`}>
+                      <rect x={-22} y={-8} width={44} height={15} rx={3} fill="#EFF6FF" stroke="#1E3A8A" strokeWidth={0.6} />
+                      <text
+                        x={0}
+                        y={2.5}
+                        textAnchor="middle"
+                        fontSize="7.5"
+                        fontWeight="600"
+                        fill="#1E3A8A"
+                        fontFamily="Plus Jakarta Sans, sans-serif"
+                      >
+                        {edge.label ? edge.label.slice(0, 10) : 'adopt.'}
+                      </text>
+                    </g>
+                  )}
+                </g>
               );
             })}
 
-            {scaledNodes.map((node) => (
-              <g
-                key={node.id}
-                transform={`translate(${node.x}, ${node.y})`}
-                onClick={() => onOpenInStudio(node.id)}
-                className="cursor-pointer group"
-              >
-                <rect
-                  x={0}
-                  y={0}
-                  width={170}
-                  height={48}
-                  rx={5}
-                  fill="#FFFFFF"
-                  stroke={node.isUncertain ? '#A8A29E' : '#D6CEBE'}
-                  strokeDasharray={node.isUncertain ? '4 3' : undefined}
-                  strokeWidth={1.2}
-                />
-                <text
-                  x={85}
-                  y={18}
-                  textAnchor="middle"
-                  fontSize="9.5"
-                  fontWeight="600"
-                  fill="#1C1917"
-                  fontFamily="Plus Jakarta Sans, sans-serif"
+            {scaledNodes.map((node) => {
+              const nameDisplay =
+                node.canonicalName.length > 26
+                  ? `${node.canonicalName.slice(0, 24)}…`
+                  : node.canonicalName;
+              const subDisplay = (node.titles || node.dates || node.notes || node.gens || '').slice(0, 32);
+
+              return (
+                <g
+                  key={node.id}
+                  transform={`translate(${node.x}, ${node.y})`}
+                  onClick={() => onOpenInStudio(node.id)}
+                  className="cursor-pointer group"
                 >
-                  {node.canonicalName.length > 26
-                    ? `${node.canonicalName.slice(0, 24)}…`
-                    : node.canonicalName}
-                </text>
-                <text
-                  x={85}
-                  y={34}
-                  textAnchor="middle"
-                  fontSize="8.5"
-                  fill="#57534E"
-                  fontFamily="JetBrains Mono, monospace"
-                >
-                  {(node.titles || node.dates || node.notes || node.gens || '').slice(0, 28)}
-                </text>
-              </g>
-            ))}
+                  <rect
+                    x={0}
+                    y={0}
+                    width={170}
+                    height={48}
+                    rx={5}
+                    fill="#FFFFFF"
+                    stroke={node.isUncertain ? '#A8A29E' : '#D6CEBE'}
+                    strokeDasharray={node.isUncertain ? '4 3' : undefined}
+                    strokeWidth={1.2}
+                  />
+                  <text
+                    x={85}
+                    y={18}
+                    textAnchor="middle"
+                    fontSize="9.5"
+                    fontWeight="600"
+                    fill="#1C1917"
+                    fontFamily="Plus Jakarta Sans, sans-serif"
+                  >
+                    <SvgSuperscriptTspans text={nameDisplay} dyUp={2.5} />
+                  </text>
+                  <text
+                    x={85}
+                    y={34}
+                    textAnchor="middle"
+                    fontSize="8.5"
+                    fill="#57534E"
+                    fontFamily="JetBrains Mono, monospace"
+                  >
+                    <SvgSuperscriptTspans text={subDisplay} dyUp={2} />
+                  </text>
+                </g>
+              );
+            })}
           </svg>
         </div>
       )}

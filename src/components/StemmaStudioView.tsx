@@ -19,6 +19,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { BookProject, EdgeType, GenealogyEdge, PersonNode, RecomposedTree } from '../types/book';
+import { renderSvgSuperscriptMarkup, SuperscriptText } from './SuperscriptText';
 
 interface StemmaStudioViewProps {
   book: BookProject;
@@ -55,11 +56,11 @@ const NODE_H = 74;
 
 const EDGE_TYPE_LABELS: Record<EdgeType, string> = {
   parent_child_certain: 'Filiation attestée (trait plein)',
-  parent_child_uncertain: 'Filiation probable (tirets)',
-  descent_indirect: 'Ascendance indirecte (flèche)',
+  parent_child_uncertain: 'Hypothèse / filiation probable (pointillés)',
+  descent_indirect: 'Ascendance indirecte (pointillés rouges)',
   marriage: 'Alliance / Mariage (∞)',
-  adoption: 'Adoption',
-  research_hypothesis: 'Rapprochement chercheur (hors texte)',
+  adoption: 'Adoption (trait d’adoption)',
+  research_hypothesis: 'Hypothèse de recherche (pointillés verts)',
 };
 
 function computeHierarchicalLayout(
@@ -240,6 +241,102 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
     notes: '',
     isUncertain: false,
   });
+
+  type PersonTextField = 'canonicalName' | 'gens' | 'titles' | 'dates' | 'notes';
+  const [activeEditField, setActiveEditField] = useState<PersonTextField>('dates');
+  const editFieldRefs = useRef<Partial<Record<PersonTextField, HTMLInputElement | HTMLTextAreaElement | null>>>({});
+  const [activeAddField, setActiveAddField] = useState<PersonTextField>('dates');
+  const addFieldRefs = useRef<Partial<Record<PersonTextField, HTMLInputElement | null>>>({});
+
+  const insertInEditField = (
+    snippet: string,
+    options?: { preferredField?: PersonTextField; wrapPrefix?: string; wrapSuffix?: string; fallbackInner?: string }
+  ) => {
+    const field: PersonTextField = options?.preferredField ?? activeEditField ?? 'dates';
+    const el = editFieldRefs.current[field];
+    const current = editForm[field] || '';
+    if (!el) {
+      const nextVal = options?.wrapPrefix
+        ? `${current}${options.wrapPrefix}${options.fallbackInner || 'e'}${options.wrapSuffix || ''}`
+        : `${current}${snippet}`;
+      setEditForm((f) => ({ ...f, [field]: nextVal }));
+      return;
+    }
+    const start = el.selectionStart ?? current.length;
+    const end = el.selectionEnd ?? current.length;
+    const selected = current.slice(start, end);
+    let inserted = snippet;
+    let nextSelStart = start + snippet.length;
+    let nextSelEnd = nextSelStart;
+
+    if (options?.wrapPrefix) {
+      const suffix = options.wrapSuffix ?? options.wrapPrefix;
+      const inner = selected || options.fallbackInner || 'e';
+      inserted = `${options.wrapPrefix}${inner}${suffix}`;
+      nextSelStart = start + options.wrapPrefix.length;
+      nextSelEnd = nextSelStart + inner.length;
+    }
+
+    const next = current.slice(0, start) + inserted + current.slice(end);
+    setEditForm((f) => ({ ...f, [field]: next }));
+    setActiveEditField(field);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(nextSelStart, nextSelEnd);
+    });
+  };
+
+  const insertInAddField = (
+    snippet: string,
+    options?: { preferredField?: PersonTextField; wrapPrefix?: string; wrapSuffix?: string; fallbackInner?: string }
+  ) => {
+    const field: PersonTextField = options?.preferredField ?? activeAddField ?? 'dates';
+    const setters: Record<PersonTextField, (val: string) => void> = {
+      canonicalName: setNewName,
+      gens: setNewGens,
+      titles: setNewTitles,
+      dates: setNewDates,
+      notes: setNewNotes,
+    };
+    const values: Record<PersonTextField, string> = {
+      canonicalName: newName,
+      gens: newGens,
+      titles: newTitles,
+      dates: newDates,
+      notes: newNotes,
+    };
+    const el = addFieldRefs.current[field];
+    const current = values[field] || '';
+    if (!el) {
+      const nextVal = options?.wrapPrefix
+        ? `${current}${options.wrapPrefix}${options.fallbackInner || 'e'}${options.wrapSuffix || ''}`
+        : `${current}${snippet}`;
+      setters[field](nextVal);
+      return;
+    }
+    const start = el.selectionStart ?? current.length;
+    const end = el.selectionEnd ?? current.length;
+    const selected = current.slice(start, end);
+    let inserted = snippet;
+    let nextSelStart = start + snippet.length;
+    let nextSelEnd = nextSelStart;
+
+    if (options?.wrapPrefix) {
+      const suffix = options.wrapSuffix ?? options.wrapPrefix;
+      const inner = selected || options.fallbackInner || 'e';
+      inserted = `${options.wrapPrefix}${inner}${suffix}`;
+      nextSelStart = start + options.wrapPrefix.length;
+      nextSelEnd = nextSelStart + inner.length;
+    }
+
+    const next = current.slice(0, start) + inserted + current.slice(end);
+    setters[field](next);
+    setActiveAddField(field);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(nextSelStart, nextSelEnd);
+    });
+  };
 
   useEffect(() => {
     if (selectedPerson) {
@@ -443,9 +540,11 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
           label:
             linkType === 'marriage'
               ? '∞'
-              : linkType === 'research_hypothesis'
-                ? 'rapprochement'
-                : undefined,
+              : linkType === 'adoption'
+                ? 'adopt.'
+                : linkType === 'research_hypothesis'
+                  ? 'hypothèse'
+                  : undefined,
           pageId: isMultiPageCanvas ? 'unified' : scope,
         });
         setLinkSourceId(null);
@@ -529,16 +628,28 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
         const isHypothesis = edge.type === 'research_hypothesis';
         const isIndirect = edge.type === 'descent_indirect';
         const isUncertain = edge.type === 'parent_child_uncertain';
-        const stroke = isHypothesis ? '#14532D' : isIndirect ? '#8C2D19' : '#292524';
+        const isAdoption = edge.type === 'adoption';
+        const stroke = isHypothesis
+          ? '#14532D'
+          : isAdoption
+            ? '#1E3A8A'
+            : isIndirect
+              ? '#8C2D19'
+              : isUncertain
+                ? '#78716C'
+                : '#292524';
         const dash = isHypothesis
-          ? 'stroke-dasharray="8 4 2 4"'
+          ? 'stroke-dasharray="5 4"'
           : isUncertain
-            ? 'stroke-dasharray="6 4"'
+            ? 'stroke-dasharray="5 4"'
             : isIndirect
               ? 'stroke-dasharray="2 4"'
-              : '';
-        const labelSvg = edge.label
-          ? `<text x="${(sx + tx) / 2}" y="${(s.y + NODE_H + t.y) / 2 - 4}" text-anchor="middle" font-family="sans-serif" font-size="9" fill="${stroke}">${esc(edge.label)}</text>`
+              : isAdoption
+                ? 'stroke-dasharray="9 3 2 3"'
+                : '';
+        const badgeText = edge.label || (isAdoption ? 'adopt.' : '');
+        const labelSvg = badgeText
+          ? `<text x="${(sx + tx) / 2}" y="${(s.y + NODE_H + t.y) / 2 - 4}" text-anchor="middle" font-family="sans-serif" font-size="9" font-weight="600" fill="${stroke}">${esc(badgeText)}</text>`
           : '';
         return `<line x1="${sx}" y1="${s.y + NODE_H}" x2="${tx}" y2="${t.y}" stroke="${stroke}" stroke-width="1.6" ${dash} />${labelSvg}`;
       })
@@ -551,14 +662,17 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
         <rect width="${NODE_W}" height="${NODE_H}" rx="6" fill="#FFFFFF" stroke="${
           person.isUncertain ? '#A8A29E' : '#D6CEBE'
         }" ${person.isUncertain ? 'stroke-dasharray="4 3"' : ''} stroke-width="1.2" />
-        <text x="12" y="24" font-family="sans-serif" font-size="11" font-weight="700" fill="#1C1917">${esc(
-          person.canonicalName.slice(0, 28)
+        <text x="12" y="24" font-family="sans-serif" font-size="11" font-weight="700" fill="#1C1917">${renderSvgSuperscriptMarkup(
+          person.canonicalName.slice(0, 32),
+          3
         )}</text>
-        <text x="12" y="42" font-family="monospace" font-size="9.5" fill="#8C2D19">${esc(
-          (person.titles || '').slice(0, 32)
+        <text x="12" y="42" font-family="monospace" font-size="9.5" fill="#8C2D19">${renderSvgSuperscriptMarkup(
+          (person.titles || '').slice(0, 36),
+          2.5
         )}</text>
-        <text x="12" y="58" font-family="sans-serif" font-size="9.5" fill="#78716C">${esc(
-          [person.dates, person.notes].filter(Boolean).join(' · ').slice(0, 34)
+        <text x="12" y="58" font-family="sans-serif" font-size="9.5" fill="#78716C">${renderSvgSuperscriptMarkup(
+          [person.dates, person.notes].filter(Boolean).join(' · ').slice(0, 38),
+          2.5
         )}</text>
       </g>`
       )
@@ -1047,6 +1161,17 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                 >
                   <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1E3A8A" />
                 </marker>
+                <marker
+                  id="studio-arrow-adoption"
+                  viewBox="0 0 10 10"
+                  refX="8"
+                  refY="5"
+                  markerWidth="7"
+                  markerHeight="7"
+                  orient="auto-start-reverse"
+                >
+                  <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#1E3A8A" />
+                </marker>
               </defs>
 
               {visibleEdges.map((edge) => {
@@ -1080,8 +1205,9 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                   pathD = `M ${x1} ${sy} L ${x2} ${ty}`;
                   midX = (x1 + x2) / 2;
                   midY = (sy + ty) / 2;
-                } else if (isIndirect || isHypothesis) {
+                } else if (isIndirect || isHypothesis || isAdoption) {
                   pathD = `M ${sx} ${s.y + NODE_H} L ${tx} ${t.y - 3}`;
+                  midY = (s.y + NODE_H + t.y) / 2;
                 } else {
                   const startY = s.y + NODE_H;
                   const endY = t.y;
@@ -1121,26 +1247,28 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                       d={pathD}
                       fill="none"
                       stroke={strokeColor}
-                      strokeWidth={isSelected ? 2.6 : isHypothesis ? 2 : 1.7}
+                      strokeWidth={isSelected ? 2.6 : isHypothesis || isAdoption ? 2 : 1.7}
                       strokeDasharray={
                         isHypothesis
-                          ? '8 4 2 4'
+                          ? '5 4'
                           : isIndirect
                             ? '3 5'
                             : isUncertain
-                              ? '6 5'
+                              ? '5 4'
                               : isAdoption
-                                ? '10 3 2 3'
+                                ? '9 3 2 3'
                                 : undefined
                       }
                       markerEnd={
-                        isSelected && (isIndirect || isHypothesis)
+                        isSelected && (isIndirect || isHypothesis || isAdoption)
                           ? 'url(#studio-arrow-selected)'
                           : isHypothesis
                             ? 'url(#studio-arrow-hypothesis)'
-                            : isIndirect
-                              ? 'url(#studio-arrow)'
-                              : undefined
+                            : isAdoption
+                              ? 'url(#studio-arrow-adoption)'
+                              : isIndirect
+                                ? 'url(#studio-arrow)'
+                                : undefined
                       }
                       className="pointer-events-none"
                     />
@@ -1168,31 +1296,32 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                         </text>
                       </g>
                     )}
-                    {isHypothesis && edge.label && (
-                      <g transform={`translate(${midX}, ${midY})`} className="pointer-events-none">
-                        <rect
-                          x={-60}
-                          y={-10}
-                          width={120}
-                          height={18}
-                          rx={3}
-                          fill="#ECFDF5"
-                          stroke="#14532D"
-                          strokeWidth={0.7}
-                        />
-                        <text
-                          x={0}
-                          y={3}
-                          textAnchor="middle"
-                          fontSize="9.5"
-                          fontWeight="600"
-                          fontFamily="Plus Jakarta Sans, sans-serif"
-                          fill="#14532D"
-                        >
-                          {edge.label.slice(0, 22)}
-                        </text>
-                      </g>
-                    )}
+                    {(isHypothesis || isAdoption || ((isUncertain || isIndirect) && edge.label)) &&
+                      (edge.label || isAdoption) && (
+                        <g transform={`translate(${midX}, ${midY})`} className="pointer-events-none">
+                          <rect
+                            x={isAdoption && !edge.label ? -28 : -58}
+                            y={-10}
+                            width={isAdoption && !edge.label ? 56 : 116}
+                            height={18}
+                            rx={3}
+                            fill={isAdoption ? '#EFF6FF' : isHypothesis ? '#ECFDF5' : '#FBF9F5'}
+                            stroke={isAdoption ? '#1E3A8A' : isHypothesis ? '#14532D' : '#78716C'}
+                            strokeWidth={0.7}
+                          />
+                          <text
+                            x={0}
+                            y={3}
+                            textAnchor="middle"
+                            fontSize="9.5"
+                            fontWeight="600"
+                            fontFamily="Plus Jakarta Sans, sans-serif"
+                            fill={isAdoption ? '#1E3A8A' : isHypothesis ? '#14532D' : '#57534E'}
+                          >
+                            {(edge.label || 'adopt.').slice(0, 22)}
+                          </text>
+                        </g>
+                      )}
                   </g>
                 );
               })}
@@ -1235,7 +1364,7 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                 >
                   <div className="flex items-start justify-between gap-1.5">
                     <p className="text-[11.5px] font-semibold leading-tight text-stone-900 line-clamp-2">
-                      {person.canonicalName}
+                      <SuperscriptText text={person.canonicalName} />
                     </p>
                     <span className="font-mono text-[9.5px] text-stone-400 tabular-nums shrink-0">
                       {person.pageRefs
@@ -1245,12 +1374,12 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                   </div>
                   {person.titles && (
                     <p className="mt-1 text-[10px] font-mono text-[#8C2D19] truncate">
-                      {person.titles}
+                      <SuperscriptText text={person.titles} />
                     </p>
                   )}
                   {(person.dates || person.notes) && (
                     <p className="mt-0.5 text-[10px] text-stone-500 truncate">
-                      {[person.dates, person.notes].filter(Boolean).join(' · ')}
+                      <SuperscriptText text={[person.dates, person.notes].filter(Boolean).join(' · ')} />
                     </p>
                   )}
                 </div>
@@ -1259,22 +1388,26 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
           </div>
 
           {/* Floating Legend & Zoom Controls */}
-          <div className="absolute bottom-4 left-4 bg-white/95 backdrop-blur-xs border border-stone-200 rounded-md px-3.5 py-2 text-[11px] text-stone-600 flex flex-wrap items-center gap-4 shadow-xs">
+          <div className="absolute bottom-4 left-4 bg-white/95 backdrop-blur-xs border border-stone-200 rounded-md px-3.5 py-2 text-[11px] text-stone-600 flex flex-wrap items-center gap-3.5 shadow-xs">
             <span className="inline-flex items-center gap-1.5">
               <span className="w-5 h-0.5 bg-stone-800 inline-block" />
               Filiation attestée
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-5 border-t-2 border-dashed border-stone-500 inline-block" />
-              Filiation probable
+              Hypothèse (pointillés)
+            </span>
+            <span className="inline-flex items-center gap-1.5 text-[#1E3A8A] font-medium">
+              <span className="w-5 border-t-2 border-dashed border-[#1E3A8A] inline-block" />
+              Adoption
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-5 border-t-2 border-dotted border-[#8C2D19] inline-block" />
               Ascendance indirecte
             </span>
             <span className="inline-flex items-center gap-1.5 text-[#14532D] font-medium">
-              <span className="w-5 border-t-2 border-dashed border-[#14532D] inline-block" />
-              Rapprochement chercheur
+              <span className="w-5 border-t-2 border-dotted border-[#14532D] inline-block" />
+              Hypothèse chercheur
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="font-serif font-bold text-[#8C2D19]">∞</span>
@@ -1534,13 +1667,71 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
               }}
               className="space-y-3"
             >
+              <div className="p-2 bg-[#F2EDE3] border border-stone-200 rounded space-y-1.5">
+                <span className="block text-[10.5px] font-medium text-stone-600">
+                  Symboles & exposants (dans le champ actif) :
+                </span>
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => insertInEditField('† ', { preferredField: 'dates' })}
+                    title="Insérer la croix de décès (†)"
+                    className="px-2 py-0.5 text-xs font-mono bg-white border border-stone-300 rounded hover:bg-stone-100 text-stone-900 cursor-pointer"
+                  >
+                    † Mort
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => insertInEditField('°', { preferredField: 'dates' })}
+                    title="Insérer le signe de naissance (°)"
+                    className="px-2 py-0.5 text-xs font-mono bg-white border border-stone-300 rounded hover:bg-stone-100 text-stone-900 cursor-pointer"
+                  >
+                    ° Naiss.
+                  </button>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() =>
+                      insertInEditField('', { wrapPrefix: '^', wrapSuffix: '^', fallbackInner: 'e' })
+                    }
+                    title="Mettre la sélection en exposant (^texte^)"
+                    className="px-2 py-0.5 text-xs bg-white border border-stone-300 rounded hover:bg-stone-100 text-stone-900 cursor-pointer"
+                  >
+                    Exposant ^…^
+                  </button>
+                  {[
+                    { label: 'ᵉ', value: '^e^' },
+                    { label: 'ᵉʳ', value: '^er^' },
+                    { label: '²', value: '^2^' },
+                    { label: '³', value: '^3^' },
+                    { label: '∞', value: '∞' },
+                  ].map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => insertInEditField(item.value)}
+                      className="px-1.5 py-0.5 text-xs font-serif bg-white border border-stone-300 rounded hover:bg-stone-100 text-stone-800 cursor-pointer"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div>
                 <label className="block text-[11px] font-medium text-stone-600 mb-1">
                   Nom complet / Onomastique
                 </label>
                 <input
+                  ref={(el) => {
+                    editFieldRefs.current.canonicalName = el;
+                  }}
                   type="text"
                   value={editForm.canonicalName}
+                  onFocus={() => setActiveEditField('canonicalName')}
                   onChange={(e) =>
                     setEditForm((f) => ({ ...f, canonicalName: e.target.value }))
                   }
@@ -1554,8 +1745,12 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                     Gens / Famille
                   </label>
                   <input
+                    ref={(el) => {
+                      editFieldRefs.current.gens = el;
+                    }}
                     type="text"
                     value={editForm.gens}
+                    onFocus={() => setActiveEditField('gens')}
                     onChange={(e) => setEditForm((f) => ({ ...f, gens: e.target.value }))}
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-stone-300 rounded"
                   />
@@ -1565,9 +1760,14 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                     Dates (° / †)
                   </label>
                   <input
+                    ref={(el) => {
+                      editFieldRefs.current.dates = el;
+                    }}
                     type="text"
                     value={editForm.dates}
+                    onFocus={() => setActiveEditField('dates')}
                     onChange={(e) => setEditForm((f) => ({ ...f, dates: e.target.value }))}
+                    placeholder="ex. °140, † ap. 88"
                     className="w-full px-2.5 py-1.5 text-xs bg-white border border-stone-300 rounded font-mono"
                   />
                 </div>
@@ -1578,9 +1778,14 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                   Magistratures & titres
                 </label>
                 <input
+                  ref={(el) => {
+                    editFieldRefs.current.titles = el;
+                  }}
                   type="text"
                   value={editForm.titles}
+                  onFocus={() => setActiveEditField('titles')}
                   onChange={(e) => setEditForm((f) => ({ ...f, titles: e.target.value }))}
+                  placeholder="ex. cos. II, PIR^2^"
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-stone-300 rounded font-mono"
                 />
               </div>
@@ -1590,8 +1795,12 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                   Notes biographiques / alliances
                 </label>
                 <textarea
+                  ref={(el) => {
+                    editFieldRefs.current.notes = el;
+                  }}
                   rows={2}
                   value={editForm.notes}
+                  onFocus={() => setActiveEditField('notes')}
                   onChange={(e) => setEditForm((f) => ({ ...f, notes: e.target.value }))}
                   className="w-full px-2.5 py-1.5 text-xs bg-white border border-stone-300 rounded"
                 />
@@ -1618,19 +1827,41 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
 
             <div className="pt-4 border-t border-stone-200 space-y-2">
               <span className="block text-[11px] font-medium text-stone-600">
-                Actions rapides dans l’arbre
+                Relier à un autre individu dans l’arbre
               </span>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
                     setLinkMode(true);
-                    setLinkType('research_hypothesis');
+                    setLinkType('parent_child_certain');
                     setLinkSourceId(selectedPerson.id);
                   }}
-                  className="px-2.5 py-1.5 text-xs bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
+                  className="px-2 py-1.5 text-[11px] bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
                 >
-                  Proposer un lien
+                  Filiation (trait plein)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLinkMode(true);
+                    setLinkType('parent_child_uncertain');
+                    setLinkSourceId(selectedPerson.id);
+                  }}
+                  className="px-2 py-1.5 text-[11px] bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
+                >
+                  Hypothèse (pointillés)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLinkMode(true);
+                    setLinkType('adoption');
+                    setLinkSourceId(selectedPerson.id);
+                  }}
+                  className="px-2 py-1.5 text-[11px] bg-white border border-[#1E3A8A]/40 text-[#1E3A8A] rounded hover:bg-[#EFF6FF] cursor-pointer"
+                >
+                  Adoption
                 </button>
                 <button
                   type="button"
@@ -1639,9 +1870,31 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                     setLinkType('marriage');
                     setLinkSourceId(selectedPerson.id);
                   }}
-                  className="px-2.5 py-1.5 text-xs bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
+                  className="px-2 py-1.5 text-[11px] bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
                 >
-                  Relier conjoint (∞)
+                  Conjoint (∞)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLinkMode(true);
+                    setLinkType('descent_indirect');
+                    setLinkSourceId(selectedPerson.id);
+                  }}
+                  className="px-2 py-1.5 text-[11px] bg-white border border-stone-300 rounded hover:bg-stone-50 cursor-pointer"
+                >
+                  Ascendance indirecte
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLinkMode(true);
+                    setLinkType('research_hypothesis');
+                    setLinkSourceId(selectedPerson.id);
+                  }}
+                  className="px-2 py-1.5 text-[11px] bg-white border border-[#14532D]/40 text-[#14532D] rounded hover:bg-emerald-50 cursor-pointer"
+                >
+                  Hypothèse chercheur
                 </button>
               </div>
               <button
@@ -1756,14 +2009,62 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
             </div>
 
             <form onSubmit={handleCreatePersonSubmit} className="space-y-3">
+              <div className="p-2 bg-[#F2EDE3] border border-stone-200 rounded flex flex-wrap items-center gap-1">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertInAddField('† ', { preferredField: 'dates' })}
+                  className="px-2 py-0.5 text-xs font-mono bg-white border border-stone-300 rounded hover:bg-stone-100 cursor-pointer"
+                >
+                  † Mort
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => insertInAddField('°', { preferredField: 'dates' })}
+                  className="px-2 py-0.5 text-xs font-mono bg-white border border-stone-300 rounded hover:bg-stone-100 cursor-pointer"
+                >
+                  ° Naiss.
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() =>
+                    insertInAddField('', { wrapPrefix: '^', wrapSuffix: '^', fallbackInner: 'e' })
+                  }
+                  className="px-2 py-0.5 text-xs bg-white border border-stone-300 rounded hover:bg-stone-100 cursor-pointer"
+                >
+                  Exposant ^…^
+                </button>
+                {[
+                  { label: 'ᵉ', value: '^e^' },
+                  { label: 'ᵉʳ', value: '^er^' },
+                  { label: '²', value: '^2^' },
+                  { label: '∞', value: '∞' },
+                ].map((item) => (
+                  <button
+                    key={item.label}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => insertInAddField(item.value)}
+                    className="px-1.5 py-0.5 text-xs font-serif bg-white border border-stone-300 rounded hover:bg-stone-100 cursor-pointer"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
               <div>
                 <label className="block text-xs font-medium text-stone-700 mb-1">
                   Nom complet *
                 </label>
                 <input
+                  ref={(el) => {
+                    addFieldRefs.current.canonicalName = el;
+                  }}
                   type="text"
                   required
                   value={newName}
+                  onFocus={() => setActiveAddField('canonicalName')}
                   onChange={(e) => setNewName(e.target.value)}
                   placeholder="ex. C. ASINIUS LEPIDUS PRAETEXTATUS"
                   className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded"
@@ -1775,8 +2076,12 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                     Gens / Famille
                   </label>
                   <input
+                    ref={(el) => {
+                      addFieldRefs.current.gens = el;
+                    }}
                     type="text"
                     value={newGens}
+                    onFocus={() => setActiveAddField('gens')}
                     onChange={(e) => setNewGens(e.target.value)}
                     placeholder="ex. Asinii"
                     className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded"
@@ -1787,10 +2092,14 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                     Dates (° / †)
                   </label>
                   <input
+                    ref={(el) => {
+                      addFieldRefs.current.dates = el;
+                    }}
                     type="text"
                     value={newDates}
+                    onFocus={() => setActiveAddField('dates')}
                     onChange={(e) => setNewDates(e.target.value)}
-                    placeholder="ex. IIIe s."
+                    placeholder="ex. °290, † ap. 248"
                     className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded font-mono"
                   />
                 </div>
@@ -1800,10 +2109,14 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                   Magistratures / Titres
                 </label>
                 <input
+                  ref={(el) => {
+                    addFieldRefs.current.titles = el;
+                  }}
                   type="text"
                   value={newTitles}
+                  onFocus={() => setActiveAddField('titles')}
                   onChange={(e) => setNewTitles(e.target.value)}
-                  placeholder="ex. cos. 242"
+                  placeholder="ex. cos. II, PIR^2^"
                   className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded font-mono"
                 />
               </div>
@@ -1812,8 +2125,12 @@ export const StemmaStudioView: React.FC<StemmaStudioViewProps> = ({
                   Notes
                 </label>
                 <input
+                  ref={(el) => {
+                    addFieldRefs.current.notes = el;
+                  }}
                   type="text"
                   value={newNotes}
+                  onFocus={() => setActiveAddField('notes')}
                   onChange={(e) => setNewNotes(e.target.value)}
                   className="w-full px-3 py-2 text-sm bg-white border border-stone-300 rounded"
                 />
